@@ -26,7 +26,7 @@ import {
   getBodyPreview,
   readResponseTextBounded,
 } from './fetchWithTimeout';
-import { EXTERNAL_URL_RE, isHttpUrl } from './buildPaths';
+import { isAbsoluteUrl, isHttpUrl } from './buildPaths';
 import { findSharedKey, type SharedKeyLookup } from './sharedKeyMatcher';
 import { resolveSharedPath } from './ssrEntryLoader';
 
@@ -159,7 +159,9 @@ async function loadBareModule(specifier: string, options: VmStrategyOptions): Pr
 
   const resolvedPath = await resolveSharedPath(specifier, options.resolvedShared);
   if (resolvedPath) {
-    const url = EXTERNAL_URL_RE.test(resolvedPath) ? resolvedPath : `file://${resolvedPath}`;
+    // `file://${path}` would misread `#`, `?` and `%` in the path as URL syntax.
+    const { pathToFileURL } = (await import(/* @vite-ignore */ 'url')) as typeof import('url');
+    const url = isAbsoluteUrl(resolvedPath) ? resolvedPath : pathToFileURL(resolvedPath).href;
     return import(/* @vite-ignore */ url);
   }
 
