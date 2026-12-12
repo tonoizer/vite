@@ -1,4 +1,5 @@
 import fs from 'fs';
+import { SourceMap, type SourceMapPayload } from 'module';
 import os from 'os';
 import path from 'path';
 import { escapeRegExp } from '../../utils/regexEscape';
@@ -686,6 +687,38 @@ describe('pluginAddEntry', () => {
     }
   });
 
+  it('maps the dev entry with the remote entry import back to its original lines', async () => {
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mf-add-entry-sourcemap-'));
+    fs.writeFileSync(
+      path.join(tempDir, 'index.html'),
+      '<!doctype html><html><body><script type="module" src="/src/main.tsx"></script></body></html>'
+    );
+    const plugin = addEntry({ entryName: 'remoteEntry', entryPath: 'virtual:mf-remoteEntry' })[1];
+    runConfig(
+      plugin,
+      {} as ConfigPluginContext,
+      { build: { rollupOptions: {} } },
+      { command: 'serve', mode: 'development' }
+    );
+    runConfigResolved(plugin, {
+      root: tempDir,
+      base: '/',
+      command: 'serve',
+      build: { rollupOptions: {} },
+    } as unknown as ResolvedConfig);
+    const code = 'const app = true;\nexport { app };';
+
+    const result = (await runTransform(plugin, code, '/src/main.tsx')) as {
+      code: string;
+      map: SourceMapPayload;
+    };
+    const exportLine = result.code.split('\n').indexOf('export { app };');
+
+    expect(
+      new SourceMap({ ...result.map, file: '', sourceRoot: '' }).findEntry(exportLine, 0)
+    ).toMatchObject({ originalLine: 1, originalColumn: 0 });
+  });
+
   it('does not wrap React Router route modules exposed as client inputs', async () => {
     const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mf-add-entry-react-router-'));
     const clientEntry = path.join(tempDir, 'src/entry.client.tsx');
@@ -693,6 +726,14 @@ describe('pluginAddEntry', () => {
     const childRoute = path.join(tempDir, 'src/routes/child.tsx');
     const rootRouteInput = `${rootRoute}?__react-router-build-client-route`;
     const childRouteInput = `${childRoute}?__react-router-build-client-route`;
+    // `splitRouteModules` inputs (#1594)
+    const splitRouteInputs = [
+      'main',
+      'clientLoader',
+      'clientAction',
+      'clientMiddleware',
+      'HydrateFallback',
+    ].map((chunk) => `${childRoute}?route-chunk=${chunk}`);
     const plugins = addEntry({
       entryName: 'hostInit',
       entryPath: '/virtual/hostInit.js',
@@ -706,7 +747,7 @@ describe('pluginAddEntry', () => {
       {
         build: {
           rollupOptions: {
-            input: [clientEntry, rootRouteInput, childRouteInput],
+            input: [clientEntry, rootRouteInput, childRouteInput, ...splitRouteInputs],
           },
         },
       },
@@ -717,7 +758,7 @@ describe('pluginAddEntry', () => {
       base: '/',
       build: {
         rollupOptions: {
-          input: [clientEntry, rootRouteInput, childRouteInput],
+          input: [clientEntry, rootRouteInput, childRouteInput, ...splitRouteInputs],
         },
       },
     } as unknown as ResolvedConfig);
@@ -728,6 +769,9 @@ describe('pluginAddEntry', () => {
     expect(
       await runTransform(buildPlugin, 'export const route = true;', childRouteInput)
     ).toBeUndefined();
+    for (const input of splitRouteInputs) {
+      expect(await runTransform(buildPlugin, 'export const route = true;', input)).toBeUndefined();
+    }
 
     const result = (await runTransform(
       buildPlugin,
@@ -1756,7 +1800,7 @@ describe('pluginAddEntry', () => {
     expect(result?.code).toContain('})().then(() => import("/src/main.ts?mf-entry-bootstrap"));');
   });
 
-  it('preloads static remotes before a loaded-first production host entry', async () => {
+  it.each(['build', 'serve'] as const)('preloads loaded-first remotes (%s)', async (command) => {
     const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mf-add-entry-loaded-first-build-'));
     const federationOptions = {
       internalName: 'host',
@@ -1789,12 +1833,12 @@ describe('pluginAddEntry', () => {
       buildPlugin,
       {} as ConfigPluginContext,
       { build: { rollupOptions: {} } },
-      { command: 'build', mode: 'production' }
+      { command, mode: 'production' }
     );
     runConfigResolved(buildPlugin, {
       root: tempDir,
       base: '/',
-      command: 'build',
+      command,
       build: { rollupOptions: { input: '/src/main.ts' } },
     } as unknown as ResolvedConfig);
 
@@ -2569,6 +2613,225 @@ describe('pluginAddEntry', () => {
     );
   });
 
+  describe('host init preload manifest', () => {
+    function buildPreloads({
+      inject = 'entry',
+      html = false,
+      modulePreload = true,
+      manifest = true,
+      ssr = false,
+      consumer,
+      environmentBuild,
+      extraChunks = {},
+      entryName = 'hostInit',
+    }: {
+      inject?: 'html' | 'entry';
+      html?: boolean;
+      modulePreload?: boolean;
+      manifest?: boolean | string;
+      ssr?: boolean;
+      consumer?: 'client' | 'server';
+      environmentBuild?: { manifest?: boolean | string; modulePreload?: boolean };
+      extraChunks?: Record<string, object>;
+      entryName?: string;
+    } = {}) {
+      mockHasPackageDependency.mockReturnValue(false);
+      const federationOptions = {
+        ...mockNormalizedOptions,
+        remotes: {
+          remote: {
+            name: 'remote',
+            entry: '/cdn/remoteEntry.js',
+            type: 'module',
+            entryGlobalName: 'remote',
+            shareScope: 'default',
+          },
+        },
+      } as unknown as NormalizedModuleFederationOptions;
+      addUsedRemote('remote', 'remote/ui', federationOptions);
+      const plugin = addEntry({
+        entryName,
+        entryPath: '/virtual/hostInit.js',
+        inject,
+        federationOptions,
+      })[1];
+      const bundle = {
+        ...(html
+          ? {
+              'index.html': {
+                type: 'asset',
+                source: '<html><head></head><body></body></html>',
+              },
+            }
+          : {}),
+        'assets/hostInit.js': {
+          type: 'chunk',
+          name: 'hostInit',
+          fileName: 'assets/hostInit.js',
+          imports: ['assets/helper.js'],
+        },
+        'assets/helper.js': {
+          type: 'chunk',
+          name: 'helper',
+          fileName: 'assets/helper.js',
+          imports: ['assets/hostInit.js'],
+        },
+        'assets/app.js': {
+          type: 'chunk',
+          name: 'app',
+          isEntry: inject === 'html',
+          fileName: 'assets/app.js',
+          facadeModuleId: '/repo/host/src/main.ts?mf-entry-bootstrap',
+        },
+        'assets/lazy.js': {
+          type: 'chunk',
+          name: 'lazy',
+          fileName: 'assets/lazy.js',
+        },
+        ...extraChunks,
+      } as unknown as Rollup.OutputBundle;
+      runConfigResolved(plugin, {
+        root: '/repo/host',
+        base: '/app/',
+        command: 'build',
+        build: { rollupOptions: {}, modulePreload, manifest, ssr },
+      } as unknown as ResolvedConfig);
+      const emitFile = vi.fn((_file: Rollup.EmittedFile) => 'ref');
+      const environment =
+        consumer || environmentBuild
+          ? { name: 'custom', config: { consumer: consumer ?? 'client', build: environmentBuild } }
+          : undefined;
+      const ctx = {
+        emitFile,
+        getFileName: () => 'assets/hostInit.js',
+        ...(environment ? { environment } : {}),
+      } as unknown as Rollup.PluginContext;
+      runBuildStart(plugin, ctx, {} as Rollup.NormalizedInputOptions);
+      runGenerateBundle(plugin, ctx, {} as Rollup.NormalizedOutputOptions, bundle);
+      const asset = emitFile.mock.calls
+        .map(([file]) => file as Rollup.EmittedAsset)
+        .find((file) => file.fileName === '.vite/mf-preload.json');
+      return { asset, bundle };
+    }
+
+    it.each(['html', 'entry'] as const)('matches HTML hints with %s injection', (inject) => {
+      const { asset, bundle } = buildPreloads({ inject, html: true });
+      expect(asset).toBeDefined();
+      const preloads = JSON.parse(String(asset!.source));
+      expect(preloads.remoteEntries).toEqual(['/cdn/remoteEntry.js']);
+      expect(preloads.hostInit).toEqual([
+        'assets/hostInit.js',
+        'assets/app.js',
+        'assets/helper.js',
+      ]);
+      const html = String((bundle['index.html'] as Rollup.OutputAsset).source);
+      const hrefs = Array.from(
+        html.matchAll(/rel="modulepreload" crossorigin href="([^"]+)"/g),
+        (match) => match[1]
+      );
+      expect(hrefs).toEqual([
+        ...preloads.remoteEntries,
+        ...preloads.hostInit.map((file: string) => `/app/${file}`),
+      ]);
+    });
+
+    it.each(['html', 'entry'] as const)('emits without HTML with %s injection', (inject) => {
+      const { asset } = buildPreloads({ inject });
+      expect(asset).toBeDefined();
+      expect(JSON.parse(String(asset!.source))).toEqual({
+        hostInit: ['assets/hostInit.js', 'assets/app.js', 'assets/helper.js'],
+        remoteEntries: ['/cdn/remoteEntry.js'],
+        remoteManifests: [],
+      });
+    });
+
+    it.each([
+      { modulePreload: false },
+      { manifest: false },
+      { ssr: true },
+      { consumer: 'server' as const },
+      { entryName: 'remoteEntry' },
+    ])('does not emit for %j', (options) => {
+      expect(buildPreloads(options).asset).toBeUndefined();
+    });
+
+    it('emits when build.manifest is a custom path', () => {
+      expect(buildPreloads({ manifest: 'assets/manifest.json' }).asset).toBeDefined();
+    });
+
+    it('uses the client hook environment when the last resolved config is SSR', () => {
+      expect(buildPreloads({ ssr: true, consumer: 'client' }).asset).toBeDefined();
+    });
+
+    it('emits when only the client environment enables build.manifest', () => {
+      // React Router sets `build.manifest` per environment, not at the top level.
+      const { asset } = buildPreloads({
+        manifest: false,
+        environmentBuild: { manifest: true, modulePreload: true },
+      });
+      expect(asset).toBeDefined();
+    });
+
+    it('does not emit when the client environment disables build.manifest', () => {
+      const { asset, bundle } = buildPreloads({
+        html: true,
+        environmentBuild: { manifest: false, modulePreload: true },
+      });
+      expect(asset).toBeUndefined();
+      expect(String((bundle['index.html'] as Rollup.OutputAsset).source)).toContain(
+        'rel="modulepreload"'
+      );
+    });
+
+    it('drops the asset and HTML hints when the client environment disables modulePreload', () => {
+      const { asset, bundle } = buildPreloads({
+        html: true,
+        environmentBuild: { manifest: true, modulePreload: false },
+      });
+      expect(asset).toBeUndefined();
+      expect(String((bundle['index.html'] as Rollup.OutputAsset).source)).not.toContain(
+        'modulepreload'
+      );
+    });
+
+    it.each(['html', 'entry'] as const)(
+      'leaves React Router route entries out with %s injection',
+      (inject) => {
+        const { asset } = buildPreloads({
+          inject,
+          extraChunks: {
+            'assets/root.js': {
+              type: 'chunk',
+              name: 'root',
+              isEntry: true,
+              fileName: 'assets/root.js',
+              facadeModuleId: '/repo/host/app/root.tsx?__react-router-build-client-route',
+              imports: ['assets/helper.js', 'assets/route-only.js'],
+            },
+            'assets/route-only.js': {
+              type: 'chunk',
+              name: 'route-only',
+              fileName: 'assets/route-only.js',
+            },
+            'assets/home-clientLoader.js': {
+              type: 'chunk',
+              name: 'home-clientLoader',
+              isEntry: true,
+              fileName: 'assets/home-clientLoader.js',
+              facadeModuleId: '/repo/host/app/routes/home.tsx?route-chunk=clientLoader',
+            },
+          },
+        });
+        expect(asset).toBeDefined();
+        expect(JSON.parse(String(asset!.source)).hostInit).toEqual([
+          'assets/hostInit.js',
+          'assets/app.js',
+          'assets/helper.js',
+        ]);
+      }
+    );
+  });
+
   it('injects host init chunk-chain modulepreloads during build', () => {
     const plugins = addEntry({
       entryName: 'hostInit',
@@ -2776,10 +3039,18 @@ describe('pluginAddEntry', () => {
           type: 'var',
           shareScope: 'default',
         },
+        byManifest: {
+          entry: '/byManifest/mf-manifest.json',
+          entryGlobalName: 'byManifest',
+          name: 'byManifest',
+          type: 'module',
+          shareScope: 'default',
+        },
       },
     } as any;
     addUsedRemote('remote', 'remote/Route', federationOptions);
     addUsedRemote('legacy', 'legacy/Widget', federationOptions);
+    addUsedRemote('byManifest', 'byManifest/Widget', federationOptions);
 
     const plugins = addEntry({
       entryName: 'hostInit',
@@ -2840,6 +3111,11 @@ describe('pluginAddEntry', () => {
     );
     // Script-loaded (var) remotes are not module imports; no modulepreload.
     expect(html).not.toContain('http://localhost:5002/remoteEntry.js');
+    // A manifest is fetched, not imported.
+    expect(html).toContain(
+      '<link rel="preload" as="fetch" crossorigin href="/byManifest/mf-manifest.json">'
+    );
+    expect(html).not.toContain('modulepreload" crossorigin href="/byManifest/mf-manifest.json"');
   });
 
   it('injects init-chain modulepreloads beside the entry script with entry injection', () => {
@@ -3156,6 +3432,62 @@ describe('pluginAddEntry', () => {
     expect(html.match(/http:\/\/localhost:5001\/remoteEntry\.js/g)?.length).toBe(1);
   });
 
+  it.each([false, true])('warms the entry bootstrap init path (html entry: %s)', (html) => {
+    // React Router-shaped client build: the framework renders the HTML.
+    const chunk = (fileName: string, extra: object = {}) => ({
+      type: 'chunk',
+      name: fileName.replace(/^.*\/|\.js$/g, ''),
+      fileName,
+      code: '',
+      imports: [],
+      dynamicImports: [],
+      ...extra,
+    });
+    const bundle: any = {
+      ...(html ? { 'index.html': { type: 'asset', source: '<html></html>' } } : {}),
+      'assets/boot.js': chunk('assets/boot.js', {
+        isEntry: true,
+        dynamicImports: ['assets/hostInit.js', 'assets/pendingShares.js', 'assets/app.js'],
+      }),
+      'assets/hostInit.js': chunk('assets/hostInit.js', { dynamicImports: ['remoteEntry.js'] }),
+      'remoteEntry.js': chunk('remoteEntry.js'),
+      'assets/pendingShares.js': chunk('assets/pendingShares.js'),
+      'assets/app.js': chunk('assets/app.js', {
+        facadeModuleId: '/repo/host/app/entry.client.tsx?mf-entry-bootstrap',
+        imports: ['assets/vendor.js'],
+        dynamicImports: ['assets/route.js'],
+      }),
+      'assets/vendor.js': chunk('assets/vendor.js'),
+      'assets/route.js': chunk('assets/route.js', { isEntry: true }),
+    };
+    const plugin = addEntry({
+      entryName: 'hostInit',
+      entryPath: '/virtual/hostInit.js',
+      inject: 'entry',
+      federationOptions: hostOptions(),
+    })[1];
+    runConfigResolved(plugin, {
+      root: '/repo/host',
+      base: '/',
+      command: 'build',
+      build: { rollupOptions: {} },
+    } as unknown as ResolvedConfig);
+    const ctx = {
+      emitFile: () => 'ref',
+      getFileName: () => 'assets/hostInit.js',
+    } as unknown as Rollup.PluginContext;
+    runBuildStart(plugin, ctx, {} as Rollup.NormalizedInputOptions);
+    runGenerateBundle(plugin, ctx, { format: 'es' } as Rollup.NormalizedOutputOptions, bundle);
+
+    const paths = bundle['assets/boot.js'].code.match(/__mfWarmupPath of (\[[^\]]*\])/)?.[1];
+    // With an HTML entry, injectHostInitPreloads already carries these hints.
+    expect(paths && JSON.parse(paths).sort()).toEqual(
+      html
+        ? undefined
+        : ['../remoteEntry.js', './app.js', './hostInit.js', './pendingShares.js', './vendor.js']
+    );
+  });
+
   it('skips modulepreloads when disabled', () => {
     const plugins = addEntry({
       entryName: 'hostInit',
@@ -3234,6 +3566,7 @@ describe('pluginAddEntry', () => {
 
     const html = String(bundle['index.html'].source);
     expect(html).not.toContain('rel="modulepreload"');
+    expect(emitted.some((file) => file.fileName === '.vite/mf-preload.json')).toBe(false);
   });
 
   it('wraps SvelteKit static inline startup behind host init during build', () => {
@@ -3279,6 +3612,7 @@ describe('pluginAddEntry', () => {
       buildPlugin,
       {
         getFileName: () => 'assets/hostInit.js',
+        emitFile: (file: Rollup.EmittedFile) => (emitted.push(file), 'preload-ref'),
       } as unknown as Rollup.PluginContext,
       {} as Rollup.NormalizedOutputOptions,
       bundle as unknown as Rollup.OutputBundle,
@@ -3401,5 +3735,48 @@ describe('pluginAddEntry HTML rewriting', () => {
     );
 
     expect(bundle['index.html'].source).toContain('src="assets/hostInit-abc.js"');
+  });
+
+  it('leaves HTML assets that are not build entries untouched (#1609)', () => {
+    const plugins = addEntry({
+      entryName: 'hostInit',
+      entryPath: '/virtual/hostInit.js',
+      inject: 'html',
+    });
+    const buildPlugin = plugins[1];
+    const html =
+      '<html><head><script type="module" src="./src/main.tsx"></script></head><body></body></html>';
+    const dialog =
+      '<html><head></head><body><script type="module" src="./dialog.js"></script></body></html>';
+    const bundle: any = {
+      'vendor/editor/dialog.html': { type: 'asset', source: dialog },
+      'index.html': { type: 'asset', source: html },
+    };
+
+    runConfigResolved(buildPlugin, {
+      root: '/repo/host',
+      base: '',
+      command: 'build',
+      build: { rollupOptions: {} },
+    } as unknown as ResolvedConfig);
+    runBuildStart(
+      buildPlugin,
+      { emitFile: () => 'host-init-ref' } as unknown as Rollup.PluginContext,
+      {} as Rollup.NormalizedInputOptions
+    );
+    runGenerateBundle(
+      buildPlugin,
+      {
+        getFileName: () => 'assets/hostInit-abc.js',
+        emitFile: () => 'bootstrap-ref',
+        getModuleInfo: (id: string) => (id === '/repo/host/index.html' ? { id } : null),
+      } as unknown as Rollup.PluginContext,
+      {} as Rollup.NormalizedOutputOptions,
+      bundle as unknown as Rollup.OutputBundle,
+      false
+    );
+
+    expect(bundle['vendor/editor/dialog.html'].source).toBe(dialog);
+    expect(bundle['index.html'].source).not.toBe(html);
   });
 });

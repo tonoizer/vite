@@ -29,14 +29,17 @@ import {
   getInstalledPackageJson,
   getPackageDetectionCwd,
   getPackageName,
+  localSourcePackages,
   resolveImportPath,
 } from './packageUtils';
 import { getCommonSharedSubpaths } from './pathNormalization';
 import { findSharedKey } from './sharedKeyMatcher';
 import { normalizePathForImport } from './buildPaths';
 
+type CssInjection = 'head' | 'manual';
 interface ExposesItem {
   import: string;
+  cssInjection?: CssInjection;
 }
 export interface NormalizedShared {
   [key: string]: ShareItem;
@@ -64,13 +67,16 @@ function warnOnReservedInternalNamePrefix(name: string, kind: 'containerName' | 
   );
 }
 
-function normalizeExposesItem(item: string | { import: string }): ExposesItem {
+function normalizeExposesItem(
+  item: string | { import: string; cssInjection?: CssInjection }
+): ExposesItem {
   let importPath: string = '';
   if (typeof item === 'string') {
     importPath = item;
   }
   if (typeof item === 'object') {
     importPath = item.import;
+    if (item.cssInjection) return { import: importPath, cssInjection: item.cssInjection };
   }
   return {
     import: importPath,
@@ -78,7 +84,7 @@ function normalizeExposesItem(item: string | { import: string }): ExposesItem {
 }
 
 function normalizeExposes(
-  exposes: Record<string, string | { import: string }> | undefined
+  exposes: Record<string, string | { import: string; cssInjection?: CssInjection }> | undefined
 ): Record<string, ExposesItem> {
   if (!exposes) return {};
   const res: Record<string, ExposesItem> = {};
@@ -553,6 +559,13 @@ function normalizeShared(
       if (isModuleFederationRuntimePackage(key)) return;
       const normalizedKey = normalizeSharedKey(key);
       const value = shared[key] as any;
+      // Updated per package, never cleared: another federation instance keeps its own entries.
+      localSourcePackages[
+        typeof value?.import === 'string' &&
+        (value.import.startsWith('.') || path.isAbsolute(value.import))
+          ? 'add'
+          : 'delete'
+      ](getPackageName(normalizedKey));
       const hadConfiguredPackageSubpath =
         (result[normalizedKey]?.shareConfig as any)?.__mfConfiguredPackageSubpath === true;
       result[normalizedKey] = normalizeShareItem(normalizedKey, value, defaultShareScope);
@@ -658,8 +671,39 @@ function normalizeSsrEntryLoader(
   return Object.keys(normalized).length > 0 ? normalized : undefined;
 }
 
+const VITE_ENVIRONMENT_NAME_RE = /^[\w$]+$/;
+
+function normalizeSsrEnvironment(name: string | undefined): string | undefined {
+  // `ssr` is the default: the SSR entry is built inside the app's server bundle.
+  if (!name || name === 'ssr') return undefined;
+  if (name === 'client' || !VITE_ENVIRONMENT_NAME_RE.test(name)) {
+    throw createModuleFederationError(
+      `Invalid ssrEnvironment: "${name}". Use a Vite environment name made of letters, ` +
+        `digits, "$" and "_" that is not "client", e.g. "mf_ssr".`
+    );
+  }
+  return name;
+}
+
 export type ModuleFederationOptions = {
-  exposes?: Record<string, string | { import: string }> | undefined;
+  exposes?:
+    | Record<
+        string,
+        | string
+        | {
+            import: string;
+            /**
+             * Where this expose's CSS is applied when it loads (build only).
+             * - 'head' (default): stylesheets are appended to `document.head`.
+             * - 'manual': nothing is appended to `document.head` (nor listed in `mf-manifest.json`);
+             *   the final CSS URLs are published on `window["css__{name}__{exposeKey}"]`
+             *   (e.g. `css__remote__./Button`) before the expose runs, so it can attach them
+             *   to a ShadowRoot itself.
+             */
+            cssInjection?: CssInjection;
+          }
+      >
+    | undefined;
   filename?: string;
   /**
    * Exact file name of the SSR remote entry emitted next to `filename`.
@@ -881,6 +925,7 @@ export interface NormalizedModuleFederationOptions extends Omit<
   exposes: Record<string, ExposesItem>;
   filename: string;
   ssrFilename?: string;
+  ssrEnvironment?: string;
   internalName: string;
   library: any;
   remotes: Record<string, RemoteObjectConfig>;
@@ -1105,6 +1150,10 @@ export function normalizeModuleFederationOptions(
     exposes: normalizeExposes(options.exposes),
     filename: options.filename || 'remoteEntry-[hash]',
     ssrFilename: options.ssrFilename || undefined,
+    // Internal: set by framework integrations (e.g. @module-federation/tanstack), not public.
+    ssrEnvironment: normalizeSsrEnvironment(
+      (options as { ssrEnvironment?: string }).ssrEnvironment
+    ),
     internalName: toInternalModuleFederationName(options.name),
     library: normalizeLibrary(options.library),
     name: options.name,

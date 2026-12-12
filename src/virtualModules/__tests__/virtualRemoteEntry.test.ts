@@ -54,6 +54,17 @@ const {
   };
 });
 
+/** hostInit with the share batches it reads from the local shared import map baked in. */
+function hostInitWithBatches(
+  mod: typeof import('../virtualRemoteEntry'),
+  command: 'serve' | 'build'
+) {
+  const batches = mod.generateLocalSharedImportMap().match(/const shareBatches = (.*);/)![1];
+  return mod
+    .generateHostAutoInitCode('"virtual:remoteEntry"', command)
+    .replace('[...shareBatches]', batches);
+}
+
 function getLastCallFirstArg<T>(mockFn: { mock: { calls: T[][] } }): T | undefined {
   const calls = mockFn.mock.calls;
   return calls.length > 0 ? calls[calls.length - 1][0] : undefined;
@@ -656,7 +667,10 @@ describe('virtualRemoteEntry', () => {
         'const loadShare = () => {};'
       )
       .replace('import("virtual:prebuild:react")', 'Promise.resolve({ default: reactModule })')
-      .replace(/export \{\s*usedShared,\s*usedRemotes\s*\}/, 'return { usedShared, usedRemotes }');
+      .replace(
+        /export \{\s*usedShared,\s*usedRemotes,\s*shareBatches\s*\}/,
+        'return { usedShared, usedRemotes }'
+      );
     const generated = new Function('reactModule', code)(reactModule);
     const share = generated.usedShared.react;
 
@@ -691,7 +705,10 @@ describe('virtualRemoteEntry', () => {
         'import("virtual:prebuild:react")',
         '(imports.count++, Promise.resolve({ default: reactModule }))'
       )
-      .replace(/export \{\s*usedShared,\s*usedRemotes\s*\}/, 'return { usedShared, usedRemotes }');
+      .replace(
+        /export \{\s*usedShared,\s*usedRemotes,\s*shareBatches\s*\}/,
+        'return { usedShared, usedRemotes }'
+      );
     const generated = new Function('reactModule', 'imports', code)(reactModule, counter);
     const share = generated.usedShared.react;
 
@@ -730,7 +747,10 @@ describe('virtualRemoteEntry', () => {
         'const loadShare = () => {};'
       )
       .replace('import("virtual:prebuild:react")', 'imports.next()')
-      .replace(/export \{\s*usedShared,\s*usedRemotes\s*\}/, 'return { usedShared, usedRemotes }');
+      .replace(
+        /export \{\s*usedShared,\s*usedRemotes,\s*shareBatches\s*\}/,
+        'return { usedShared, usedRemotes }'
+      );
     const generated = new Function('reactModule', 'imports', code)(reactModule, imports);
     const share = generated.usedShared.react;
 
@@ -830,7 +850,10 @@ describe('virtualRemoteEntry', () => {
         'const loadShare = () => {};'
       )
       .replace('import("virtual:prebuild:react")', 'Promise.resolve({ default: reactModule })')
-      .replace(/export \{\s*usedShared,\s*usedRemotes\s*\}/, 'return { usedShared, usedRemotes }');
+      .replace(
+        /export \{\s*usedShared,\s*usedRemotes,\s*shareBatches\s*\}/,
+        'return { usedShared, usedRemotes }'
+      );
     const generated = new Function('reactModule', code)(reactModule);
     const factory = await generated.usedShared.react.get();
 
@@ -859,7 +882,10 @@ describe('virtualRemoteEntry', () => {
         'const loadShare = () => {};'
       )
       .replace('import("virtual:prebuild:cls-pkg")', 'Promise.resolve({ default: greeter })')
-      .replace(/export \{\s*usedShared,\s*usedRemotes\s*\}/, 'return { usedShared, usedRemotes }');
+      .replace(
+        /export \{\s*usedShared,\s*usedRemotes,\s*shareBatches\s*\}/,
+        'return { usedShared, usedRemotes }'
+      );
     const generated = new Function('greeter', code)(greeter);
     const factory = await generated.usedShared['cls-pkg'].get();
 
@@ -889,7 +915,10 @@ describe('virtualRemoteEntry', () => {
         'const loadShare = () => {};'
       )
       .replace('import("virtual:prebuild:react-dom/client")', 'loadLocal()')
-      .replace(/export \{\s*usedShared,\s*usedRemotes\s*\}/, 'return { usedShared, usedRemotes }');
+      .replace(
+        /export \{\s*usedShared,\s*usedRemotes,\s*shareBatches\s*\}/,
+        'return { usedShared, usedRemotes }'
+      );
 
     try {
       const generated = new Function('loadLocal', code)(async () => {
@@ -937,7 +966,10 @@ describe('virtualRemoteEntry', () => {
         'const loadShare = () => {};'
       )
       .replace('import("virtual:prebuild:react-dom/client")', 'loadLocal()')
-      .replace(/export \{\s*usedShared,\s*usedRemotes\s*\}/, 'return { usedShared, usedRemotes }');
+      .replace(
+        /export \{\s*usedShared,\s*usedRemotes,\s*shareBatches\s*\}/,
+        'return { usedShared, usedRemotes }'
+      );
 
     try {
       const generated = new Function('loadLocal', code)(async () => {
@@ -978,7 +1010,10 @@ describe('virtualRemoteEntry', () => {
         'const loadShare = () => {};'
       )
       .replace('import("virtual:prebuild:react-dom/client")', 'loadLocal()')
-      .replace(/export \{\s*usedShared,\s*usedRemotes\s*\}/, 'return { usedShared, usedRemotes }');
+      .replace(
+        /export \{\s*usedShared,\s*usedRemotes,\s*shareBatches\s*\}/,
+        'return { usedShared, usedRemotes }'
+      );
 
     try {
       const generated = new Function('loadLocal', code)(async () => {
@@ -1016,7 +1051,10 @@ describe('virtualRemoteEntry', () => {
         'const loadShare = () => {};'
       )
       .replace('import("virtual:prebuild:react-dom/client")', 'loadLocal()')
-      .replace(/export \{\s*usedShared,\s*usedRemotes\s*\}/, 'return { usedShared, usedRemotes }');
+      .replace(
+        /export \{\s*usedShared,\s*usedRemotes,\s*shareBatches\s*\}/,
+        'return { usedShared, usedRemotes }'
+      );
 
     try {
       const generated = new Function('loadLocal', code)(async () => {
@@ -1082,7 +1120,7 @@ describe('virtualRemoteEntry', () => {
     mod.addUsedShares('react', normalizedOptionsMock);
 
     const code = mod.generateLocalSharedImportMap();
-    expect(code).not.toContain('excluded-dep');
+    expect(code).not.toContain('"excluded-dep":');
     expect(
       () =>
         new Function(
@@ -1091,7 +1129,7 @@ describe('virtualRemoteEntry', () => {
               'import {loadShare} from "@module-federation/runtime";',
               'const loadShare = () => {};'
             )
-            .replace(/export \{\s*usedShared,\s*usedRemotes\s*\}/, '')
+            .replace(/export \{\s*usedShared,\s*usedRemotes,\s*shareBatches\s*\}/, '')
         )
     ).not.toThrow();
   });
@@ -1115,7 +1153,10 @@ describe('virtualRemoteEntry', () => {
           'import {loadShare} from "@module-federation/runtime";',
           'const loadShare = () => {};'
         )
-        .replace(/export \{\s*usedShared,\s*usedRemotes\s*\}/, 'return { usedShared, usedRemotes }')
+        .replace(
+          /export \{\s*usedShared,\s*usedRemotes,\s*shareBatches\s*\}/,
+          'return { usedShared, usedRemotes }'
+        )
     )();
     const share = generated.usedShared['host-only'];
     expect(share).toMatchObject({
@@ -1155,7 +1196,7 @@ describe('virtualRemoteEntry', () => {
             'const loadShare = () => {};'
           )
           .replace(
-            /export \{\s*usedShared,\s*usedRemotes\s*\}/,
+            /export \{\s*usedShared,\s*usedRemotes,\s*shareBatches\s*\}/,
             'return { usedShared, usedRemotes }'
           )
       )();
@@ -1659,7 +1700,7 @@ describe('virtualRemoteEntry', () => {
     mod.addUsedShares('react', normalizedOptionsMock);
 
     const localMap = mod.generateLocalSharedImportMap();
-    const hostInit = mod.generateHostAutoInitCode('"virtual:remoteEntry"', 'serve');
+    const hostInit = hostInitWithBatches(mod, 'serve');
 
     expect(localMap.indexOf('"react":')).toBeLessThan(localMap.indexOf('"@repro/react-consumer":'));
     expect(hostInit).toContain(
@@ -1965,7 +2006,7 @@ describe('virtualRemoteEntry', () => {
     mod.addUsedShares('react-dom/client', normalizedOptionsMock);
     mod.addUsedShares('react-dom', normalizedOptionsMock);
 
-    const hostInit = mod.generateHostAutoInitCode('"virtual:remoteEntry"', 'serve');
+    const hostInit = hostInitWithBatches(mod, 'serve');
     const batchesMarker = 'const __mfHostInitShareBatches = ';
     const batchesStart = hostInit.indexOf(batchesMarker);
     const batchesLineEnd = hostInit.indexOf('\n', batchesStart);
@@ -2021,7 +2062,7 @@ describe('virtualRemoteEntry', () => {
       mod.addUsedShares('redux', normalizedOptionsMock);
       mod.addUsedShares('@reduxjs/toolkit', normalizedOptionsMock);
 
-      const hostInit = mod.generateHostAutoInitCode('"virtual:remoteEntry"', 'serve');
+      const hostInit = hostInitWithBatches(mod, 'serve');
       const batchesMarker = 'const __mfHostInitShareBatches = ';
       const batchesStart = hostInit.indexOf(batchesMarker);
       expect(batchesStart).not.toBe(-1);
@@ -2257,7 +2298,7 @@ describe('virtualRemoteEntry', () => {
       const mod = await import('../virtualRemoteEntry');
       mod.getUsedShares(normalizedOptionsMock).clear();
       mod.addUsedShares('shared-lib', normalizedOptionsMock);
-      const code = mod.generateHostAutoInitCode('"virtual:remoteEntry"', 'build');
+      const code = hostInitWithBatches(mod, 'build');
       const batchesMarker = 'const __mfHostInitShareBatches = ';
       const batchesStart = code.indexOf(batchesMarker);
       expect(batchesStart).not.toBe(-1);
@@ -2401,7 +2442,7 @@ describe('virtualRemoteEntry', () => {
       const mod = await import('../virtualRemoteEntry');
       mod.getUsedShares(normalizedOptionsMock).clear();
       mod.addUsedShares('shared-lib', normalizedOptionsMock);
-      const code = mod.generateHostAutoInitCode('"virtual:remoteEntry"', 'build');
+      const code = hostInitWithBatches(mod, 'build');
       const batchesMarker = 'const __mfHostInitShareBatches = ';
       const batchesStart = code.indexOf(batchesMarker);
       const loopCode = code.slice(batchesStart, code.indexOf('return runtime;', batchesStart));
@@ -2676,6 +2717,30 @@ describe('virtualRemoteEntry', () => {
     );
 
     expect(code).toContain('const shouldRetrySharedInitError = false &&');
+  });
+
+  it('retries only the local import map, not initializeSharing, in serve remoteEntry', async () => {
+    const mod = await import('../virtualRemoteEntry');
+
+    for (const shareScope of ['default', ['default', 'scope1']]) {
+      const code = mod.generateRemoteEntry(
+        {
+          internalName: '__mfe_internal__host',
+          name: 'host',
+          filename: 'remoteEntry.js',
+          remotes: {},
+          runtimePlugins: [],
+          shareScope,
+          shareStrategy: 'version-first',
+        } as any,
+        'virtual:exposes',
+        'serve'
+      );
+
+      // Retrying initializeSharing() re-fetched an offline remote's manifest 20 times.
+      expect(code.match(/(?<!function )retrySharedInit\(/g)).toHaveLength(1);
+      expect(code).toContain('localSharedImportMapPromise = retrySharedInit(() => import(');
+    }
   });
 
   it('clears the cached shared init promise in a rethrowing catch handler so a later call retries', async () => {
@@ -3077,7 +3142,7 @@ describe('virtualRemoteEntry', () => {
     mod.getUsedShares(normalizedOptionsMock).clear();
     mod.addUsedShares('lit/decorators.js', normalizedOptionsMock);
 
-    const code = mod.generateHostAutoInitCode('"virtual:remoteEntry"', 'build');
+    const code = hostInitWithBatches(mod, 'build');
 
     expect(code).toContain('const __mfHostInitShareBatches');
     expect(code).toContain('"lit/decorators.js"');
@@ -3129,7 +3194,12 @@ describe('virtualRemoteEntry', () => {
     const code = mod.generateHostAutoInitCode('"virtual:remoteEntry"', 'build');
 
     expect(code).toContain(
-      'const {usedShared} = await import("virtual:mf-localSharedImportMap:__mfe_internal__host")'
+      'const {usedShared, shareBatches} = await import("virtual:mf-localSharedImportMap:__mfe_internal__host")'
+    );
+    // The map is generated after the build has resolved every share, hostInit before (#1630).
+    expect(code).toContain('const __mfHostInitShareBatches = [...shareBatches];');
+    expect(mod.generateLocalSharedImportMap()).toContain(
+      'const shareBatches = [["@repro/shared-lib/media"],["@repro/shared-lib"],["@repro/core"]];'
     );
     expect(code).toContain('for (const __mfHostInitShareBatch of __mfHostInitShareBatches)');
   });
@@ -3152,7 +3222,7 @@ describe('virtualRemoteEntry', () => {
     mod.addUsedShares('pkg-a', normalizedOptionsMock);
     mod.addUsedShares('pkg-b', normalizedOptionsMock);
 
-    const code = mod.generateHostAutoInitCode('"virtual:remoteEntry"', 'build');
+    const code = hostInitWithBatches(mod, 'build');
 
     const batchesMarker = 'const __mfHostInitShareBatches = ';
     const batchesStart = code.indexOf(batchesMarker);
@@ -3299,6 +3369,34 @@ describe('virtualRemoteEntry', () => {
     const code = mod.generateLocalSharedImportMap(options);
     expect(code).toMatch(/"@repro\/shared-lib": \{[^}]*?materialize: true,/);
     expect(code).toMatch(/"@repro\/shared-lib\/media": \{[^}]*?materialize: true,/);
+  });
+
+  it('does not materialize an unused shared subpath of a shared dependency in a build', async () => {
+    const shareItem = (name: string) => ({
+      name,
+      from: '',
+      version: '1.0.0',
+      scope: 'default',
+      shareConfig: { singleton: true, requiredVersion: '^1.0.0', strictVersion: false },
+    });
+    const mod = await import('../virtualRemoteEntry');
+    const options = {
+      internalName: '__mfe_internal__dependency_subpath_build',
+      name: 'dependency-subpath-build',
+      shared: {
+        '@repro/core': shareItem('@repro/core'),
+        '@repro/shared-lib': shareItem('@repro/shared-lib'),
+        '@repro/shared-lib/media': shareItem('@repro/shared-lib/media'),
+      },
+    } as any;
+    mod.writeHostAutoInit(undefined, 'build', options);
+    mod.addConfiguredShare('@repro/shared-lib', options);
+    mod.addConfiguredShare('@repro/shared-lib/media', options);
+    mod.addUsedShares('@repro/core', options);
+
+    const code = mod.generateLocalSharedImportMap(options);
+    expect(code).toMatch(/"@repro\/shared-lib": \{[^}]*?materialize: true,/);
+    expect(code).toMatch(/"@repro\/shared-lib\/media": \{[^}]*?materialize: false,/);
   });
 
   it('seeds optional peers before their consumers', async () => {
@@ -4863,7 +4961,7 @@ describe('virtualRemoteEntry', () => {
     // build does that after hostInit has been generated.
     mod.addUsedShares('pkg-a', normalizedOptionsMock);
 
-    const code = mod.generateHostAutoInitCode('"virtual:remoteEntry"', 'build');
+    const code = hostInitWithBatches(mod, 'build');
     expect(code).toContain('const __mfHostInitShareBatches = [["pkg-a"]]');
 
     const loaded: string[] = [];
@@ -4904,7 +5002,7 @@ describe('virtualRemoteEntry', () => {
       mod.getUsedShares(normalizedOptionsMock).clear();
       mod.addUsedShares('dep', normalizedOptionsMock);
 
-      const code = mod.generateHostAutoInitCode('"virtual:remoteEntry"', 'build');
+      const code = hostInitWithBatches(mod, 'build');
       const localDep = { marker: 'local-dep' };
       const negotiatedDep = { marker: 'negotiated-dep' };
       const loadShare = vi.fn(async () => () => negotiatedDep);
@@ -5685,6 +5783,9 @@ describe('virtualRemoteEntry', () => {
     );
     expect(code).toContain('if (webpackScopes.length === 0) return;');
     expect(code).toContain('for (const { host, runtime } of webpackScopes)');
+    expect(code).toContain(
+      'if (isWebpackScope && args.shareScope === runtime) args.shareScope = host;'
+    );
   });
 
   it('restores a plain host provider from the pre-init snapshot after remote registration', async () => {
@@ -6311,6 +6412,157 @@ describe('virtualRemoteEntry', () => {
       resolved: { marker: 'host-react' },
     });
     expect(get).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    { scenario: 'local fallback remains cached', expected: 'warn' },
+    { scenario: 'no local fallback was cached', expected: 'error' },
+    { scenario: 'deferred local fallback seeded after rejection', expected: 'warn' },
+    { scenario: 'deferred fallback is still missing', expected: 'error' },
+    { scenario: 'deferred fallback has a foreign owner', expected: 'error' },
+    { scenario: 'deferred seeding failed', expected: 'error' },
+    { scenario: 'local fallback disappears during the load', expected: 'error' },
+    { scenario: 'local fallback is re-owned during the load', expected: 'error' },
+    { scenario: 'strict version enforcement', expected: 'error' },
+    { scenario: 'consume-only share', expected: 'error' },
+    { scenario: 'the loaded factory throws', expected: 'error' },
+    { scenario: 'writing the loaded share throws', expected: 'error' },
+    { scenario: 'the remote share loads normally', expected: 'none' },
+  ])('reports an external bridge result when $scenario', async ({ scenario, expected }) => {
+    const mod = await import('../virtualRemoteEntry');
+    const code = mod.generateRemoteEntry(
+      {
+        internalName: '__mfe_internal__host',
+        name: 'host',
+        filename: 'remoteEntry.js',
+        exposes: {},
+        remotes: {},
+        shared: {},
+        runtimePlugins: [],
+        shareScope: 'default',
+        shareStrategy: 'version-first',
+      } as any,
+      'virtual:exposes',
+      'serve'
+    );
+    const start = code.indexOf('const __mfBridgeExternalSharedProvider =');
+    const end = code.indexOf('for (const batch of __mfMaterializedShareBatches)', start);
+    expect(start).toBeGreaterThan(-1);
+    expect(end).toBeGreaterThan(start);
+
+    const issue = new Error(scenario);
+    const localModule = { marker: 'local' };
+    const externalModule = { marker: 'external' };
+    const deferred = scenario.startsWith('deferred ');
+    let cached = deferred || scenario === 'no local fallback was cached' ? undefined : localModule;
+    let owner = cached ? 'host' : undefined;
+    const cacheWrite = vi.fn((_cache, _descriptor, value: typeof localModule, from: string) => {
+      if (scenario === 'writing the loaded share throws') throw issue;
+      cached = value;
+      owner = from;
+    });
+    const external = {
+      from: 'remote',
+      get: vi.fn(async () => {
+        if (scenario === 'local fallback disappears during the load') cached = undefined;
+        if (scenario === 'local fallback is re-owned during the load') owner = 'other-host';
+        if (
+          scenario !== 'the loaded factory throws' &&
+          scenario !== 'writing the loaded share throws' &&
+          scenario !== 'the remote share loads normally'
+        )
+          throw issue;
+        return () => {
+          if (scenario === 'the loaded factory throws') throw issue;
+          return externalModule;
+        };
+      }),
+    };
+    const versionMap = { '2.0.0': external };
+    const local = {
+      from: 'host',
+      version: '2.0.0',
+      shareConfig: {
+        singleton: true,
+        requiredVersion: '2.0.0',
+        strictVersion: scenario === 'strict version enforcement',
+        import: scenario === 'consume-only share' ? false : undefined,
+      },
+    };
+    const loadPinnedShare = await getRuntimeBridgeLoader({
+      loadShare: createRuntimeShareLoader(versionMap) as (
+        pkg: string,
+        options: unknown
+      ) => Promise<unknown>,
+    });
+    const logger = { warn: vi.fn(), error: vi.fn() };
+    const bindings = {
+      console: logger,
+      shared: { 'demo-lib': versionMap },
+      federationInstances: [],
+      scopeRoot: {},
+      mfName: 'host',
+      bridgedProviders: new Set(),
+      bridgeSelections: new Map(),
+      __mfModuleCache: { share: {} },
+      __mfGetSharedCacheDescriptor: () => 'default:demo-lib',
+      __mfReadSharedCache: () => cached,
+      __mfReadSharedCacheOwner: () => owner,
+      __mfSelectExternalSharedProvider: () => external,
+      __mfFindSharedProviderEntry: () => ({ version: '2.0.0', registered: true }),
+      __mfMatchesSharedProvider: (a: RuntimeBridgeProvider, b: RuntimeBridgeProvider) =>
+        a?.from === b?.from,
+      __mfResolveExternalSharedProvider: () => ({ provider: external }),
+      __mfLoadPinnedRuntimeShare: loadPinnedShare,
+      __mfNormalizeRuntimeShare: (value: unknown) => value,
+      __mfWriteSharedCache: cacheWrite,
+    };
+    const bridge = new Function(
+      ...Object.keys(bindings),
+      `${code.slice(start, end)}; return __mfBridgeExternalSharedProvider;`
+    )(...Object.values(bindings));
+
+    const diagnostics: Array<(seeded: boolean) => void> = [];
+    await bridge(
+      'demo-lib',
+      local,
+      versionMap,
+      {},
+      undefined,
+      deferred ? (finish: (seeded: boolean) => void) => diagnostics.push(finish) : undefined
+    );
+    if (deferred) {
+      expect(logger.warn).not.toHaveBeenCalled();
+      expect(logger.error).not.toHaveBeenCalled();
+      expect(diagnostics).toHaveLength(1);
+      if (scenario !== 'deferred fallback is still missing') cached = localModule;
+      owner = scenario === 'deferred fallback has a foreign owner' ? 'other-host' : 'host';
+      diagnostics[0](scenario !== 'deferred seeding failed');
+    }
+
+    expect(external.get).toHaveBeenCalledOnce();
+    expect(logger.warn).toHaveBeenCalledTimes(expected === 'warn' ? 1 : 0);
+    expect(logger.error).toHaveBeenCalledTimes(expected === 'error' ? 1 : 0);
+    if (expected === 'warn') {
+      expect(logger.warn).toHaveBeenCalledWith(
+        expect.stringContaining(
+          deferred
+            ? 'Shared "demo-lib": runtime share load failed; using the local fallback.'
+            : 'Shared "demo-lib": provider from "remote"'
+        ),
+        issue
+      );
+      expect(cached).toBe(localModule);
+      expect(cacheWrite).not.toHaveBeenCalled();
+    }
+    if (expected === 'error') {
+      expect(logger.error).toHaveBeenCalledWith(
+        expect.stringContaining('Failed to bridge external shared module "demo-lib"'),
+        issue
+      );
+    }
+    if (scenario === 'writing the loaded share throws') expect(cacheWrite).toHaveBeenCalledOnce();
+    if (expected === 'none') expect(cached).toBe(externalModule);
   });
 
   it('removes an absent pinned provider when the runtime returns false', async () => {

@@ -11,10 +11,23 @@
  * Like ssrEntryLoader, ssrVmStrategy keeps module-level caches, so tests use
  * vi.resetModules() + dynamic import for a fresh instance.
  */
+import { build } from 'tsdown';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { findSharedKey } from '../../plugins/pluginProxySharedModule_preBuild';
 import { findVmSharedKey } from '../ssrVmStrategy';
 import type { NormalizedShared } from '../normalizeModuleFederationOptions';
+
+it('preserves the import ignore annotations on the bundled shared module URL', async () => {
+  const bundles = await build({ write: false, clean: false, dts: false, logLevel: 'silent' });
+  const chunk = bundles
+    .flatMap(({ chunks }) => chunks)
+    .filter((chunk) => chunk.type === 'chunk')
+    .find((chunk) => chunk.moduleIds.some((id) => id.endsWith('/ssrVmStrategy.ts')));
+
+  expect(chunk?.code).toMatch(
+    /return import\(\s*\/\* @vite-ignore \*\/\s*\/\* webpackIgnore: true \*\/\s*\w+\s*\)/
+  );
+});
 
 const hasVmModules = await (async () => {
   const vm = (await import('vm')) as { SourceTextModule?: unknown };
@@ -209,7 +222,8 @@ describe.skipIf(!hasVmModules)('ssrVmStrategy — module graph evaluation', () =
 
     expect(first.result).toBe('first-shared');
     expect(second.result).toBe('second-shared');
-    expect(global.fetch).toHaveBeenCalledTimes(4);
+    // Each entry graph has its own vm.Context, so the shared chunks load once per graph.
+    expect(global.fetch).toHaveBeenCalledTimes(6);
   });
 
   it('links bare shared imports through the host federation share scope', async () => {
@@ -235,6 +249,147 @@ describe.skipIf(!hasVmModules)('ssrVmStrategy — module graph evaluation', () =
     expect(loadShare).toHaveBeenCalledWith('shared-lib');
     expect(namespace.val).toBe(42);
     expect(namespace.def.name).toBe('host-shared');
+  });
+
+  it('keeps remote globals off the host globalThis', async () => {
+    global.fetch = makeFetchMock({
+      'http://localhost:5001/remoteEntry.ssr.js': {
+        ok: true,
+        text:
+          'import { v } from "./chunk.js";' +
+          'globalThis.remoteGlobal = v; (globalThis.__X_SETTERS__ ||= []).push(v);' +
+          'export const seen = [typeof process, typeof setTimeout, typeof globalThis.__FEDERATION__, global === globalThis, crypto.randomUUID().length];',
+      },
+      'http://localhost:5001/chunk.js': { ok: true, text: 'export { v } from "shared-lib";' },
+    }) as unknown as typeof globalThis.fetch;
+    const loadShare = vi.fn(async () => () => ({ v: 42 }));
+    (globalThis as Record<string, unknown>).__FEDERATION__ = {
+      __INSTANCES__: [{ options: { shared: { 'shared-lib': {} } }, loadShare }],
+    };
+    const hostSetters: unknown[] = [];
+    (globalThis as Record<string, unknown>).__X_SETTERS__ = hostSetters;
+    const strategy = await freshStrategy();
+
+    const namespace = (await strategy.loadViaVmStrategy(
+      'http://localhost:5001/remoteEntry.ssr.js',
+      { ...baseOptions }
+    )) as { seen: unknown[] };
+
+    expect(namespace.seen).toEqual(['object', 'function', 'object', true, 36]);
+    expect('remoteGlobal' in globalThis).toBe(false);
+    expect(hostSetters).toEqual([]);
+    delete (globalThis as Record<string, unknown>).__X_SETTERS__;
+  });
+
+  it('lets share initialization load concurrent remote graphs in the same context', async () => {
+    global.fetch = makeFetchMock({
+      'http://localhost:5001/entry.js': {
+        ok: true,
+        text: 'import { value } from "shared-lib"; export { value };',
+      },
+      'http://localhost:5001/first.js': {
+        ok: true,
+        text: 'export { value } from "./shared.js";',
+      },
+      'http://localhost:5001/second.js': {
+        ok: true,
+        text: 'export { value } from "./shared.js";',
+      },
+      'http://localhost:5001/shared.js': {
+        ok: true,
+        text: 'export { value } from "./leaf.js";',
+      },
+      'http://localhost:5001/leaf.js': { ok: true, text: 'export const value = "nested";' },
+    }) as unknown as typeof globalThis.fetch;
+    const strategy = await freshStrategy();
+    const options: Parameters<typeof strategy.loadViaVmStrategy>[1] = { ...baseOptions };
+    const loadShare = vi.fn(async () => {
+      const [first, second] = (await Promise.all([
+        strategy.loadViaVmStrategy('http://localhost:5001/first.js', options),
+        strategy.loadViaVmStrategy('http://localhost:5001/second.js', options),
+      ])) as [{ value: string }, { value: string }];
+      expect(first.value).toBe(second.value);
+      return () => first;
+    });
+    options.federationInstance = { options: { shared: { 'shared-lib': {} } }, loadShare };
+
+    const namespace = (await strategy.loadViaVmStrategy(
+      'http://localhost:5001/entry.js',
+      options
+    )) as { value: string };
+    expect(namespace.value).toBe('nested');
+    expect(global.fetch).toHaveBeenCalledTimes(7);
+  }, 1000);
+
+  it('continues linking other graphs after a link failure', async () => {
+    global.fetch = makeFetchMock({
+      'http://localhost:5001/broken.js': {
+        ok: true,
+        text: 'import { missing } from "./leaf.js"; export { missing };',
+      },
+      'http://localhost:5001/valid.js': {
+        ok: true,
+        text: 'export { value } from "./leaf.js";',
+      },
+      'http://localhost:5001/leaf.js': { ok: true, text: 'export const value = "valid";' },
+    }) as unknown as typeof globalThis.fetch;
+    const strategy = await freshStrategy();
+
+    await expect(
+      strategy.loadViaVmStrategy('http://localhost:5001/broken.js', { ...baseOptions })
+    ).rejects.toThrow("does not provide an export named 'missing'");
+    await expect(
+      strategy.loadViaVmStrategy('http://localhost:5001/valid.js', { ...baseOptions })
+    ).resolves.toMatchObject({ value: 'valid' });
+  });
+
+  it('retries dependency preparation after a transient bare import failure', async () => {
+    global.fetch = makeFetchMock({
+      'http://localhost:5001/entry.js': {
+        ok: true,
+        text: 'import { value } from "vm-transient-shared-lib"; export { value };',
+      },
+    }) as unknown as typeof globalThis.fetch;
+    const strategy = await freshStrategy();
+    const loadShare = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('share temporarily unavailable'))
+      .mockResolvedValue(() => ({ value: 'recovered' }));
+    const options = {
+      ...baseOptions,
+      federationInstance: {
+        options: { shared: { 'vm-transient-shared-lib': {} } },
+        loadShare,
+      },
+    };
+
+    await expect(
+      strategy.loadViaVmStrategy('http://localhost:5001/entry.js', options)
+    ).rejects.toThrow('vm-transient-shared-lib');
+    await expect(
+      strategy.loadViaVmStrategy('http://localhost:5001/entry.js', options)
+    ).resolves.toMatchObject({ value: 'recovered' });
+    expect(loadShare).toHaveBeenCalledTimes(2);
+    // The retry links in a fresh vm.Context.
+    expect(global.fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('links cyclic static module graphs', async () => {
+    global.fetch = makeFetchMock({
+      'http://localhost:5001/first.js': {
+        ok: true,
+        text: 'import { getValue } from "./second.js"; export const value = "cycle"; export { getValue };',
+      },
+      'http://localhost:5001/second.js': {
+        ok: true,
+        text: 'import { value } from "./first.js"; export function getValue() { return value; }',
+      },
+    }) as unknown as typeof globalThis.fetch;
+    const strategy = await freshStrategy();
+    const namespace = (await strategy.loadViaVmStrategy('http://localhost:5001/first.js', {
+      ...baseOptions,
+    })) as { getValue: () => string };
+    expect(namespace.getValue()).toBe('cycle');
   });
 
   it('negotiates static and dynamic common shared subpaths through the parent share', async () => {
@@ -807,7 +962,7 @@ describe.skipIf(!hasVmModules)('ssrVmStrategy — module graph evaluation', () =
       'http://localhost:5001/b/remoteEntry.ssr.js',
       optionsB
     )) as { marker: string };
-    expect(fetch).toHaveBeenCalledTimes(3);
+    expect(fetch).toHaveBeenCalledTimes(4);
 
     responses['http://localhost:5001/a/remoteEntry.ssr.js'] = {
       ok: true,
@@ -833,7 +988,7 @@ describe.skipIf(!hasVmModules)('ssrVmStrategy — module graph evaluation', () =
     expect(nextA.marker).toBe('a-v2');
     // Remote B still owns the shared module and its own entry: no re-fetch.
     expect(cachedB).toBe(firstB);
-    expect(fetch).toHaveBeenCalledTimes(4);
+    expect(fetch).toHaveBeenCalledTimes(5);
 
     strategy.clearVmStrategyCaches('http://localhost:5001/b/remoteEntry.js');
     const nextB = (await strategy.loadViaVmStrategy(

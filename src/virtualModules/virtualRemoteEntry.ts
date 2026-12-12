@@ -442,9 +442,13 @@ export function generateLocalSharedImportMap(options?: NormalizedModuleFederatio
         .filter((x) => x !== null)
         .join(',')}
       ]
+      // Ordered here, not in hostInit: this module is generated after the build has resolved
+      // every share, alias-only ones included (#1630).
+      const shareBatches = ${toSafeJsLiteral(getShareBatches(resolvedOptions, false))};
       export {
         usedShared,
-        usedRemotes
+        usedRemotes,
+        shareBatches
       }
       `;
 }
@@ -512,6 +516,9 @@ function getMaterializedShares(options: NormalizedModuleFederationOptions) {
     else sharedKeysByPackage.set(packageName, [pkg]);
   }
   const localImports = getLocalShareImports(orderedUsed, options);
+  // A build proxies every import, so a subpath that a dependency imports is already materialized.
+  // Following the rest would load fallbacks nothing uses (#1629).
+  const isBuild = hostAutoInitStates.get(options)?.command === 'build';
   const pending = [...shares];
   while (pending.length) {
     const pkg = pending.pop()!;
@@ -540,6 +547,7 @@ function getMaterializedShares(options: NormalizedModuleFederationOptions) {
     for (const dependency of Object.keys(dependencies)) {
       for (const sharedDependency of sharedKeysByPackage.get(dependency) ?? []) {
         if (shares.has(sharedDependency)) continue;
+        if (isBuild && sharedDependency !== dependency) continue;
         if (getNormalizeShareItem(sharedDependency, options)?.scope !== share?.scope) continue;
         shares.add(sharedDependency);
         pending.push(sharedDependency);
@@ -957,6 +965,9 @@ export const externalSharedProviderSelectionHelperCode = `const __mfSelectExtern
               instance?.options?.name === provider?.from &&
               instance?.shareScopeMap?.[scopeName] === shared
             );
+            // That later container already loaded this version. Restoring the
+            // snapshot and calling its get() evaluates a second copy.
+            if (selectedFromLaterInstance && (provider?.loaded || typeof provider?.lib === 'function')) return undefined;
             return selectedFromLaterInstance ? scopeRootProvider : undefined;
           };
           const __mfResolveExternalSharedProvider = (
@@ -1267,7 +1278,25 @@ function generateRuntimeSharedCacheSeedCode(
     var __mfDeferredSeedKeys = __mfSeedKeys.filter(
       (pkg) => __mfPreInitBlockedSeedKeys.has(__mfSeedIndex.get(pkg))
     );
-    await __mfSeedLocalShared(__mfImmediateSeedKeys).catch(__mfRejectInit);`;
+    await __mfSeedLocalShared(__mfImmediateSeedKeys).catch(__mfRejectInit);
+    // A remote's init() can select and evaluate a deferred share of this container before
+    // the deferred pass has bound that share's own shared dependencies (#1597): seed them first.
+    const __mfPrerequisitesSeeded = new Set();
+    for (const pkg of __mfDeferredSeedKeys) {
+      const share = usedShared[pkg];
+      const prerequisites = __mfSeedPrerequisites[__mfSeedIndex.get(pkg)];
+      if (!prerequisites || share.treeShaking || share.shareConfig?.import === false) continue;
+      const get = share.get;
+      const providers = (initRes.options.shared?.[pkg] || []).filter((provider) => provider.get === get);
+      share.get = () => {
+        if (__mfPrerequisitesSeeded.has(pkg)) return get();
+        __mfPrerequisitesSeeded.add(pkg);
+        return __mfSeedLocalShared(
+          __mfSeedKeys.filter((key) => prerequisites.includes(__mfSeedIndex.get(key)))
+        ).then(get);
+      };
+      for (const provider of providers) provider.get = share.get;
+    }`;
 }
 
 function getBrowserImportPath(importPath: string) {
@@ -1531,28 +1560,29 @@ export function generateRemoteEntry(
       ];
     }
   });
+  // Not wrapped in retrySharedInit: initializeSharing() imports nothing from this
+  // container's dev server. It registers shares and, under version-first, loads
+  // every remote, so the retry could only repeat a remote's failure, e.g. fetch an
+  // offline remote's manifest 20 times and hold the host's error fallback back by
+  // ~5 s. Build and SSR don't retry it either.
   const initializeSharingCode = hasMultipleShareScopes
     ? `for (const shareScopeName of shareScopeNamesToInitialize) {
       try {
-        await retrySharedInit(async () => {
-          await Promise.all(await initRes.initializeSharing(shareScopeName, {
-            strategy: '${options.shareStrategy}',
-            from: "build",
-            initScope
-          }));
-        });
+        await Promise.all(await initRes.initializeSharing(shareScopeName, {
+          strategy: '${options.shareStrategy}',
+          from: "build",
+          initScope
+        }));
       } catch (e) {
         console.error('[Module Federation]', e)
       }
     }`
     : `try {
-      await retrySharedInit(async () => {
-        await Promise.all(await initRes.initializeSharing('${options.shareScope}', {
-          strategy: '${options.shareStrategy}',
-          from: "build",
-          initScope
-        }));
-      });
+      await Promise.all(await initRes.initializeSharing('${options.shareScope}', {
+        strategy: '${options.shareStrategy}',
+        from: "build",
+        initScope
+      }));
     } catch (e) {
       console.error('[Module Federation]', e)
     }`;
@@ -1650,6 +1680,7 @@ export function generateRemoteEntry(
   let __mfSettleInits = () => {};
   async function init(shared = {}, initScope = [], remoteEntryInitOptions = {}) {
     if (__mfInitsInFlight++ === 0) __mfInitsSettled = new Promise((resolve) => (__mfSettleInits = resolve));
+    const __mfDeferredBridgeDiagnostics = [];
     try {
     ${sharedCacheHelperCode}
     const getShareScope = (scopeName) => remoteEntryInitOptions.shareScopeMap?.[scopeName] ?? (${hasMultipleShareScopes} ? (shared?.[scopeName] || {}) : shared);
@@ -1876,6 +1907,14 @@ export function generateRemoteEntry(
           };
           lifecycle.pinned.reveal();
           return args;
+        },
+        beforeInitContainer(args) {
+          // A Webpack host's scope is cloned for the runtime, but Webpack
+          // containers reject init() with any scope object other than their own.
+          for (const { host, runtime, isWebpackScope } of Object.values(__mfRuntimeShareScopes)) {
+            if (isWebpackScope && args.shareScope === runtime) args.shareScope = host;
+          }
+          return args;
         }
       };
     }
@@ -2055,7 +2094,8 @@ export function generateRemoteEntry(
       version,
       currentProvider,
       provider,
-      providerRegistered = true
+      providerRegistered = true,
+      onLoadError
     ) => {
       const providerFrom = provider.from;
       const pinned = __mfPinSharedProvider(
@@ -2070,6 +2110,7 @@ export function generateRemoteEntry(
         runtimeLoad = await __mfLoadRuntimeShare(pkg, shareConfig, pinned);
       } catch (error) {
         pinned.release(false);
+        if (onLoadError?.(error)) return undefined;
         throw error;
       }
       const factory = runtimeLoad?.factory;
@@ -2237,7 +2278,8 @@ export function generateRemoteEntry(
       usedShare,
       versionMap,
       passedVersionMap,
-      expectedSelection
+      expectedSelection,
+      deferLoadDiagnostic
     ) => {
       try {
         const usedCacheDescriptor = __mfGetSharedCacheDescriptor(pkg, usedShare.shareConfig?.singleton, usedShare.version, usedShare.scope);
@@ -2294,6 +2336,7 @@ export function generateRemoteEntry(
           !scopeRootProvider &&
           !__mfMatchesSharedProvider(liveProvider, provider)
         ) return;
+        const providerFrom = provider.from;
         const loadedShare = await __mfLoadPinnedRuntimeShare(
           pkg,
           usedShare.shareConfig,
@@ -2301,7 +2344,44 @@ export function generateRemoteEntry(
           version,
           liveProvider,
           provider,
-          providerEntry.registered && !selectedLocalProvider
+          providerEntry.registered && !selectedLocalProvider,
+          (error) => {
+            // A rejected external load can leave the already materialized local
+            // share usable. Do not mask strict-version or cache/factory failures.
+            if (usedShare.shareConfig?.import === false || usedShare.shareConfig?.strictVersion) return false;
+            if (cachedShare === undefined && deferLoadDiagnostic) {
+              // version-first can reject during implicit remote initialization,
+              // before the runtime resolves a provider or the local seed runs.
+              // Do not attribute that rejection to the initially pinned name.
+              deferLoadDiagnostic((seeded) => {
+                if (
+                  seeded &&
+                  __mfReadSharedCache(__mfModuleCache.share, usedCacheDescriptor) !== undefined &&
+                  __mfReadSharedCacheOwner(__mfModuleCache.share, usedCacheDescriptor) === mfName
+                ) {
+                  console.warn(
+                    '[Module Federation] Shared "' + pkg + '": runtime share load failed; using the local fallback.',
+                    error
+                  );
+                } else {
+                  console.error('[Module Federation] Failed to bridge external shared module "' + pkg + '"', error);
+                }
+              });
+              return true;
+            }
+            if (
+              typeof providerFrom !== 'string' || !providerFrom || providerFrom === mfName ||
+              cachedShare === undefined || cachedShareOwner !== mfName ||
+              !Object.is(__mfReadSharedCache(__mfModuleCache.share, usedCacheDescriptor), cachedShare) ||
+              __mfReadSharedCacheOwner(__mfModuleCache.share, usedCacheDescriptor) !== mfName
+            ) return false;
+            console.warn(
+              '[Module Federation] Shared "' + pkg + '": provider from "' +
+                providerFrom + '" failed to load; keeping the local fallback.',
+              error
+            );
+            return true;
+          }
         );
         const actualProvider = loadedShare?.provider;
         const actualSelection = loadedShare?.selection;
@@ -2377,7 +2457,11 @@ export function generateRemoteEntry(
           usedShare,
           ${hasMultipleShareScopes ? 'getShareVersions(pkg, usedShare)' : 'shared[pkg]'},
           initialShared[pkg],
-          undefined
+          undefined,
+          !__mfUsesWebpackShareScope && __mfVersionFirstDeferredSeeds.has(pkg) &&
+            __mfDeferredSeedKeys.includes(pkg)
+            ? (finish) => __mfDeferredBridgeDiagnostics.push({ pkg, finish })
+            : undefined
         );
       }));
     };
@@ -2541,6 +2625,9 @@ export function generateRemoteEntry(
       (pkg) => !__mfBlockedSeedKeys.has(__mfSeedIndex.get(pkg))
     ));
     await __mfSeedLocalShared(__mfReadyDeferredSeedKeys).catch(__mfRejectInit);
+    for (const { pkg, finish } of __mfDeferredBridgeDiagnostics.splice(0)) {
+      finish(__mfReadyDeferredSeedKeys.includes(pkg));
+    }
     ${
       command === 'build'
         ? `// A consume-only share reached only through import() is bridged when that import runs
@@ -2571,6 +2658,7 @@ export function generateRemoteEntry(
     initResolve(initRes)
     return initRes
     } finally {
+      for (const { finish } of __mfDeferredBridgeDiagnostics.splice(0)) finish(false);
       if (--__mfInitsInFlight === 0) __mfSettleInits();
     }
   }
@@ -2646,7 +2734,6 @@ export function generateHostAutoInitCode(
 ) {
   const resolvedOptions = options ?? getNormalizeModuleFederationOptions();
   const shouldPreloadShares = resolvedOptions.shareStrategy !== 'loaded-first';
-  const hostInitShareBatches = toSafeJsLiteral(getShareBatches(resolvedOptions, false));
   const cacheOwner = toSafeJsLiteral(resolvedOptions.name);
   const preferLocalVinextReact =
     hasPackageDependency('vinext') &&
@@ -2688,7 +2775,7 @@ export function generateHostAutoInitCode(
           ${generateHostAutoInitSharedCacheSeedCode(_command, options)}
           const remoteEntry = await import(${remoteEntryImport});
           const runtime = await remoteEntry.init();
-          const {usedShared} = await import("${getLocalSharedImportMapPath(options)}");
+          const {usedShared, shareBatches} = await import("${getLocalSharedImportMapPath(options)}");
           ${normalizeRuntimeShareCode}
           ${
             shouldPreloadShares
@@ -2699,11 +2786,9 @@ export function generateHostAutoInitCode(
                 (version) => version !== share.version
               )
             );
-          const __mfHostInitShareBatches = ${hostInitShareBatches};
-          // The baked batches are generated before the build has seen every import, so a
-          // share first used later in the graph, such as react-dom/client, is missing from
-          // them. Negotiate those after the baked batches, once their package roots have
-          // settled (#1503).
+          const __mfHostInitShareBatches = [...shareBatches];
+          // Negotiate any share missing from the baked batches after them, once their
+          // package roots have settled (#1503).
           {
             const bakedKeys = new Set(__mfHostInitShareBatches.flat());
             const lateKeys = Object.keys(usedShared).filter((pkg) => !bakedKeys.has(pkg));

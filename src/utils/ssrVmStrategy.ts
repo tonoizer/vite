@@ -3,8 +3,8 @@
  *
  * Unlike the temp-file strategy (which rewrites bare shared imports to
  * host-resolved file:// paths at fetch time), this strategy evaluates the
- * remote's ESM graph with `vm.SourceTextModule` in the current context and
- * resolves bare imports through a linker, in order:
+ * remote's ESM graph with `vm.SourceTextModule` in a fresh context per loaded
+ * build (see createIsolatedContext) and resolves bare imports through a linker, in order:
  *
  *  1. The host's federation share scope — `instance.loadShare(name)` on the
  *     global `__FEDERATION__` instances. This restores real share-scope
@@ -44,6 +44,8 @@ interface VmStrategyOptions {
    * SSR entry URL being loaded.
    */
   rootEntryUrl?: string;
+  /** The entry graph's own `vm.Context` (set by loadViaVmStrategy). */
+  context?: object;
 }
 
 // Minimal structural typings for the experimental vm module APIs so this file
@@ -52,6 +54,7 @@ interface VmModule {
   status: 'unlinked' | 'linking' | 'linked' | 'evaluating' | 'evaluated' | 'errored';
   identifier: string;
   namespace: unknown;
+  dependencySpecifiers?: readonly string[];
   link(linker: Linker): Promise<void>;
   evaluate(): Promise<void>;
 }
@@ -63,6 +66,7 @@ interface VmApi {
     code: string,
     options: {
       identifier?: string;
+      context?: object;
       initializeImportMeta?: (meta: { url?: string }) => void;
       importModuleDynamically?: (
         specifier: string,
@@ -73,8 +77,10 @@ interface VmApi {
   SyntheticModule: new (
     exportNames: string[],
     evaluateCallback: () => void,
-    options?: { identifier?: string }
+    options?: { identifier?: string; context?: object }
   ) => VmModule & { setExport(name: string, value: unknown): void };
+  createContext(sandbox: object): object;
+  runInContext(code: string, context: object): unknown;
 }
 
 let vmApiPromise: Promise<VmApi | null> | undefined;
@@ -160,9 +166,12 @@ async function loadBareModule(specifier: string, options: VmStrategyOptions): Pr
   const resolvedPath = await resolveSharedPath(specifier, options.resolvedShared);
   if (resolvedPath) {
     // `file://${path}` would misread `#`, `?` and `%` in the path as URL syntax.
-    const { pathToFileURL } = (await import(/* @vite-ignore */ 'url')) as typeof import('url');
-    const url = isAbsoluteUrl(resolvedPath) ? resolvedPath : pathToFileURL(resolvedPath).href;
-    return import(/* @vite-ignore */ url);
+    let url = resolvedPath;
+    if (!isAbsoluteUrl(url)) {
+      const { pathToFileURL } = (await import(/* @vite-ignore */ 'url')) as typeof import('url');
+      url = pathToFileURL(url).href;
+    }
+    return import(/* @vite-ignore */ /* webpackIgnore: true */ url);
   }
 
   const namespace = await import(/* @vite-ignore */ specifier);
@@ -200,7 +209,12 @@ async function withRemoteCreateRequire(
   };
 }
 
-function createSyntheticModule(vm: VmApi, specifier: string, namespace: unknown): VmModule {
+function createSyntheticModule(
+  vm: VmApi,
+  specifier: string,
+  namespace: unknown,
+  context?: object
+): VmModule {
   const source =
     namespace && typeof namespace === 'object'
       ? (namespace as Record<string, unknown>)
@@ -222,7 +236,7 @@ function createSyntheticModule(vm: VmApi, specifier: string, namespace: unknown)
         }
       }
     },
-    { identifier: `mf-shared:${specifier}` }
+    { identifier: `mf-shared:${specifier}`, context }
   );
   return syntheticModule;
 }
@@ -242,6 +256,7 @@ const namespaceCache = new Map<string, Promise<unknown>>();
 const httpModuleCacheOwners = new Map<string, Set<string>>();
 const namespaceCacheOwners = new Map<string, Set<string>>();
 const linkQueues = new WeakMap<object, Promise<void>>();
+const moduleDependencies = new WeakMap<VmModule, Promise<Map<string, VmModule>>>();
 
 const contextIds = new WeakMap<object, number>();
 let nextContextId = 1;
@@ -333,6 +348,7 @@ function getHttpModule(vm: VmApi, url: string, options: VmStrategyOptions): Prom
     options.fetchMaxBytes ?? DEFAULT_SSR_FETCH_MAX_BYTES,
     options.versionKey,
     url,
+    options.context && getContextId(options.context),
   ]);
   addVmCacheOwner(httpModuleCacheOwners, cacheKey, options.rootEntryUrl);
   if (!httpModuleCache.has(cacheKey)) {
@@ -342,6 +358,7 @@ function getHttpModule(vm: VmApi, url: string, options: VmStrategyOptions): Prom
         const code = await fetchModuleSource(url, options.fetchTimeoutMs, options.fetchMaxBytes);
         return new vm.SourceTextModule(code, {
           identifier: url,
+          context: options.context,
           initializeImportMeta(meta) {
             meta.url = url;
           },
@@ -366,14 +383,56 @@ async function linkModule(
 ): Promise<VmModule> {
   const url = resolveSpecifierUrl(specifier, referencingModule.identifier);
   if (url) return getHttpModule(vm, url, options);
-  return createSyntheticModule(vm, specifier, await loadBareModule(specifier, options));
+  return createSyntheticModule(
+    vm,
+    specifier,
+    await loadBareModule(specifier, options),
+    options.context
+  );
+}
+
+async function prepareModuleGraph(
+  vm: VmApi,
+  module: VmModule,
+  options: VmStrategyOptions
+): Promise<Linker> {
+  const graph = new Map<VmModule, Map<string, VmModule>>();
+  const visit = async (module: VmModule): Promise<void> => {
+    if (graph.has(module) || module.status !== 'unlinked') return;
+    // Mark before following dependencies so ordinary static cycles terminate.
+    graph.set(module, new Map());
+    let dependencies = moduleDependencies.get(module);
+    if (!dependencies) {
+      dependencies = Promise.all(
+        (module.dependencySpecifiers ?? []).map(async (specifier) => {
+          const dependency = await linkModule(vm, specifier, module, options);
+          return [specifier, dependency] as const;
+        })
+      ).then((entries) => new Map(entries));
+      moduleDependencies.set(module, dependencies);
+      void dependencies.catch(() => moduleDependencies.delete(module));
+    }
+    const resolved = await dependencies;
+    graph.set(module, resolved);
+    await Promise.all([...resolved.values()].map(visit));
+  };
+
+  // loadShare can initialize another remote in this same cache context. Do
+  // that work before taking the native link queue, otherwise the nested entry
+  // waits behind the graph whose share resolution is waiting for that entry.
+  await visit(module);
+  return (specifier, referencingModule) => graph.get(referencingModule)!.get(specifier)!;
 }
 
 async function linkModuleGraph(
+  vm: VmApi,
   module: VmModule,
-  linker: Linker,
-  cacheContext: object
+  options: VmStrategyOptions
 ): Promise<void> {
+  const linker = await prepareModuleGraph(vm, module, options);
+  // Concurrent native links can race on a shared, still-linking descendant.
+  // Keep them serialized after share resolution has finished.
+  const { cacheContext } = options;
   const previous = linkQueues.get(cacheContext) ?? Promise.resolve();
   const current = previous
     .catch(() => {})
@@ -394,12 +453,42 @@ async function importDynamically(
   referencingModule: VmModule,
   options: VmStrategyOptions
 ): Promise<VmModule> {
-  const linker: Linker = (spec, referencer) => linkModule(vm, spec, referencer, options);
-  const module = await linker(specifier, referencingModule);
-  await linkModuleGraph(module, linker, options.cacheContext);
+  const module = await linkModule(vm, specifier, referencingModule, options);
+  await linkModuleGraph(vm, module, options);
   if (module.status === 'linked') await module.evaluate();
   return module;
 }
+
+/**
+ * A fresh realm for one entry graph, so globals the remote creates are freed
+ * with it instead of accumulating on the host's `globalThis`. It sees the
+ * host's Node globals (`process`, `fetch`, timers, ...) and the federation
+ * globals, but not other `__`-prefixed host globals: a bundled framework copy
+ * would otherwise push into e.g. the host's `__VUE_INSTANCE_SETTERS__`.
+ */
+function createIsolatedContext(vm: VmApi): object {
+  const context = vm.createContext({});
+  const builtins = new Set(
+    vm.runInContext('Reflect.ownKeys(globalThis)', context) as PropertyKey[]
+  );
+  for (const key of Reflect.ownKeys(globalThis)) {
+    if (builtins.has(key) || key === 'global') continue;
+    if (typeof key === 'string' && key.startsWith('__') && !SHARED_GLOBALS.has(key)) continue;
+    const descriptor = Object.getOwnPropertyDescriptor(globalThis, key)!;
+    // Node's lazy globals (e.g. `crypto`) read `undefined` with the context as receiver.
+    if (descriptor.get) descriptor.get = descriptor.get.bind(globalThis);
+    if (descriptor.set) descriptor.set = descriptor.set.bind(globalThis);
+    Object.defineProperty(context, key, descriptor);
+  }
+  vm.runInContext('globalThis.global = globalThis', context);
+  return context;
+}
+
+const SHARED_GLOBALS = new Set([
+  '__FEDERATION__',
+  '__mf_module_cache__',
+  '__mf_module_cache_react_server__',
+]);
 
 /**
  * Load and evaluate a remote SSR entry as a `vm.SourceTextModule` graph and
@@ -421,10 +510,9 @@ export async function loadViaVmStrategy(
     namespaceCache.set(
       cacheKey,
       (async () => {
-        const entryModule = await getHttpModule(vm, entryUrl, graphOptions);
-        const linker: Linker = (specifier, referencingModule) =>
-          linkModule(vm, specifier, referencingModule, graphOptions);
-        await linkModuleGraph(entryModule, linker, options.cacheContext);
+        const graph = { ...graphOptions, context: createIsolatedContext(vm) };
+        const entryModule = await getHttpModule(vm, entryUrl, graph);
+        await linkModuleGraph(vm, entryModule, graph);
         if (entryModule.status === 'linked') await entryModule.evaluate();
         return entryModule.namespace;
       })().catch((error) => {

@@ -41,6 +41,7 @@ import { DEFAULT_PUBLIC_TYPES_FOLDER } from '../utils/dtsConstants';
 import { normalizeVirtualModuleId } from '../utils/VirtualModule';
 import { getVirtualExposesId } from '../virtualModules/virtualExposes';
 import { getSsrRemoteEntryFileName } from '../virtualModules/virtualRemoteEntrySSR';
+import { getPluginEnvironmentName, isDedicatedSsrEnvironment } from '../utils/remoteConsumerTarget';
 
 /**
  * Resolves the build version for the module federation manifest.
@@ -421,6 +422,8 @@ const Manifest = (providedOptions?: NormalizedModuleFederationOptions): Plugin[]
               outputOptions.dir,
               viteConfig?.environments?.client?.build?.outDir,
               viteConfig?.environments?.ssr?.build?.outDir,
+              mfOptions.ssrEnvironment &&
+                viteConfig?.environments?.[mfOptions.ssrEnvironment]?.build?.outDir,
             ]
               .filter((dir): dir is string => typeof dir === 'string')
               .map((dir) => path.resolve(root, dir))
@@ -461,7 +464,8 @@ const Manifest = (providedOptions?: NormalizedModuleFederationOptions): Plugin[]
         // The SSR manifest references chunks that externalize framework
         // dependencies, so it must not overwrite the browser-safe manifest
         // emitted by the client environment into the public output directory.
-        if (this.environment?.name === 'ssr') return;
+        if (getPluginEnvironmentName(this) === 'ssr' || isDedicatedSsrEnvironment(this, mfOptions))
+          return;
 
         let filesMap: PreloadMap = {};
 
@@ -642,7 +646,7 @@ const Manifest = (providedOptions?: NormalizedModuleFederationOptions): Plugin[]
           federationContainerName: getRemoteContainerName(remoteKey, remote),
           moduleName: moduleKey.replace(remoteKey, '').replace('/', ''),
           alias: remoteKey,
-          entry: '*',
+          entry: remote.entry || '*',
         }));
       }
     );
@@ -715,6 +719,9 @@ const Manifest = (providedOptions?: NormalizedModuleFederationOptions): Plugin[]
         (_command === 'serve' && resolvedRemoteEntryFile
           ? createRemoteEntryAssetMap(resolvedRemoteEntryFile)
           : createEmptyAssetMap());
+      // The MF runtime appends a manifest expose's CSS to document.head; 'manual' exposes
+      // publish theirs on window instead.
+      const manualCss = value.cssInjection === 'manual';
 
       return {
         id: `${name}:${formatKey}`,
@@ -725,8 +732,8 @@ const Manifest = (providedOptions?: NormalizedModuleFederationOptions): Plugin[]
             sync: assets.js.sync,
           },
           css: {
-            async: assets.css.async,
-            sync: assets.css.sync,
+            async: manualCss ? [] : assets.css.async,
+            sync: manualCss ? [] : assets.css.sync,
           },
         },
         path: key,

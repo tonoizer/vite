@@ -27,23 +27,25 @@ This plugin makes Module Federation work together with [Vite](https://vitejs.dev
 
 Examples live in [`gioboa/module-federation-vite-examples`](https://github.com/gioboa/module-federation-vite-examples):
 
-| Example                                                                                  | Host            | Remote            | Framework                   |
-| ---------------------------------------------------------------------------------------- | --------------- | ----------------- | --------------------------- |
-| [Alpine](https://github.com/gioboa/module-federation-vite-examples/tree/main/alpine)     | `alpine-host`   | `alpine-remote`   | Alpine.js                   |
-| [Angular](https://github.com/gioboa/module-federation-vite-examples/tree/main/angular)   | `angular-host`  | `angular-remote`  | Angular                     |
-| [Astro](https://github.com/gioboa/module-federation-vite-examples/tree/main/astro)       | `astro-host`    | `astro-remote`    | Astro 7                     |
-| [Ember](https://github.com/gioboa/module-federation-vite-examples/tree/main/ember)       | `ember-host`    | `ember-remote`    | Ember 7                     |
-| [Lit](https://github.com/gioboa/module-federation-vite-examples/tree/main/lit)           | `lit-host`      | `lit-remote`      | Lit                         |
-| [Nuxt](https://github.com/gioboa/module-federation-vite-examples/tree/main/nuxt)         | `nuxt-host`     | `nuxt-remote`     | Nuxt 4                      |
-| [Nx](https://github.com/gioboa/react-nx-microfrontend-demo)                              | `host`          | `remote`          | React + Nx                  |
-| [Preact](https://github.com/gioboa/module-federation-vite-examples/tree/main/preact)     | `preact-host`   | `preact-remote`   | Preact 10                   |
-| [React](https://github.com/gioboa/module-federation-vite-examples/tree/main/react)       | `react-host`    | `react-remote`    | React 19                    |
-| [Solid](https://github.com/gioboa/module-federation-vite-examples/tree/main/solid)       | `solid-host`    | `solid-remote`    | Solid                       |
-| [Svelte](https://github.com/gioboa/module-federation-vite-examples/tree/main/svelte)     | `svelte-host`   | `svelte-remote`   | Svelte 5                    |
-| [TanStack](https://github.com/gioboa/module-federation-vite-examples/tree/main/tanstack) | `tanstack-host` | `tanstack-remote` | TanStack Router + React 19  |
-| [Turborepo](https://github.com/gioboa/react-turborepo-microfrontend-demo)                | `host`          | `remote`          | React + Turborepo           |
-| [Vinext](https://github.com/gioboa/module-federation-vite-examples/tree/main/vinext)     | `vinext-host`   | `vinext-remote`   | Vinext + Next 16 + React 19 |
-| [Vue](https://github.com/gioboa/module-federation-vite-examples/tree/main/vue)           | `vue-host`      | `vue-remote`      | Vue 3                       |
+| Example                                                                                          | Host            | Remote            | Framework                       |
+| ------------------------------------------------------------------------------------------------ | --------------- | ----------------- | ------------------------------- |
+| [Alpine](https://github.com/gioboa/module-federation-vite-examples/tree/main/alpine)             | `alpine-host`   | `alpine-remote`   | Alpine.js                       |
+| [Analog](https://github.com/gioboa/module-federation-vite-examples/tree/main/analog)             | `analog-host`   | `analog-remote`   | Angular + Analog                |
+| [Angular](https://github.com/gioboa/module-federation-vite-examples/tree/main/angular)           | `angular-host`  | `angular-remote`  | Angular + vite-plugin-ngp       |
+| [Astro](https://github.com/gioboa/module-federation-vite-examples/tree/main/astro)               | `astro-host`    | `astro-remote`    | Astro 7                         |
+| [Ember](https://github.com/gioboa/module-federation-vite-examples/tree/main/ember)               | `ember-host`    | `ember-remote`    | Ember 7                         |
+| [Lit](https://github.com/gioboa/module-federation-vite-examples/tree/main/lit)                   | `lit-host`      | `lit-remote`      | Lit                             |
+| [Nuxt](https://github.com/gioboa/module-federation-vite-examples/tree/main/nuxt)                 | `nuxt-host`     | `nuxt-remote`     | Nuxt 4                          |
+| [Nx](https://github.com/gioboa/react-nx-microfrontend-demo)                                      | `host`          | `remote`          | React + Nx                      |
+| [Preact](https://github.com/gioboa/module-federation-vite-examples/tree/main/preact)             | `preact-host`   | `preact-remote`   | Preact 10                       |
+| [React](https://github.com/gioboa/module-federation-vite-examples/tree/main/react)               | `react-host`    | `react-remote`    | React 19                        |
+| [React Router](https://github.com/gioboa/module-federation-vite-examples/tree/main/react-router) | `rr-host`       | `rr-remote`       | React Router 8 (SSR) + React 19 |
+| [Solid](https://github.com/gioboa/module-federation-vite-examples/tree/main/solid)               | `solid-host`    | `solid-remote`    | Solid                           |
+| [Svelte](https://github.com/gioboa/module-federation-vite-examples/tree/main/svelte)             | `svelte-host`   | `svelte-remote`   | Svelte 5                        |
+| [TanStack](https://github.com/gioboa/module-federation-vite-examples/tree/main/tanstack)         | `tanstack-host` | `tanstack-remote` | TanStack Router + React 19      |
+| [Turborepo](https://github.com/gioboa/react-turborepo-microfrontend-demo)                        | `host`          | `remote`          | React + Turborepo               |
+| [Vinext](https://github.com/gioboa/module-federation-vite-examples/tree/main/vinext)             | `vinext-host`   | `vinext-remote`   | Vinext + Next 16 + React 19     |
+| [Vue](https://github.com/gioboa/module-federation-vite-examples/tree/main/vue)                   | `vue-host`      | `vue-remote`      | Vue 3                           |
 
 ## Try this crazy example with all these bundlers together
 
@@ -166,6 +168,36 @@ shared: {
 },
 ```
 
+### CSS inside Shadow DOM
+
+A CSS file imported normally by an exposed module is appended to `document.head`, where it does not style elements inside a shadow root. To place it in a `ShadowRoot` instead, import it with Vite's `?url` suffix: Vite emits the processed, content-hashed stylesheet and returns its URL without injecting it anywhere.
+
+```js
+import stylesHref from "./styles.css?url";
+
+export function mount(shadowRoot) {
+  const link = document.createElement("link");
+  link.rel = "stylesheet";
+  link.href = stylesHref;
+  shadowRoot.appendChild(link);
+}
+```
+
+Build the remote with `base: "./"` (or an absolute `base` such as `https://cdn.example.com/remote/`). With the default `base: "/"`, the URL is `/assets/...` and resolves against the host's origin. Use `?inline` instead to get the CSS as a string, for example for `adoptedStyleSheets`.
+
+When the CSS comes from imports you don't control, such as a component library, set `cssInjection: "manual"` on the expose. Its CSS, including the CSS of its lazy chunks, is then not appended to `document.head` and is left out of `mf-manifest.json`. Instead, the final content-hashed URLs are set on `window["css__{name}__{exposeKey}"]` before the exposed module runs, the same contract as OriginJS `dontAppendStylesToHead`:
+
+```js
+// remote vite.config: exposes: { "./Card": { import: "./src/Card", cssInjection: "manual" } }
+export async function init(shadowRoot) {
+  for (const href of window["css__remote__./Card"] ?? []) {
+    shadowRoot.appendChild(Object.assign(document.createElement("link"), { rel: "stylesheet", href }));
+  }
+}
+```
+
+A stylesheet that the remote's own app or another expose also loads is still appended to `document.head`. `cssInjection` applies to builds only.
+
 ## The Host Application configuration
 
 file **host/vite.config.ts**
@@ -259,6 +291,75 @@ You can specify the place the host initialization file is injected with the **ho
 The **moduleParseTimeout** option allows you to configure the maximum time to wait for module parsing during the build process.
 The **moduleParseIdleTimeout** option is an alternative that resets the timer on every parsed module. It only fires when there has been no module activity for the configured duration, making it suitable for large codebases where the total build time exceeds the fixed timeout.
 
+In build and dev manifests, each detected remote module's `remotes[].entry` contains the configured URL. Vite's remote configuration accepts entries by URL and has no version-based remote option. If the entry is missing or empty, the manifest uses `"*"`.
+
+The manifest lists remote modules Vite detects through imports. When an app only loads a remote through a runtime wrapper such as `myLoader('catalog/Product')` calling `loadRemote`, that dependency can be absent from `remotes` even when `catalog` is configured.
+
+## Preload hints with server-rendered documents
+
+Client builds with Vite's `build.manifest` enabled (`true` or a custom path)
+emit `.vite/mf-preload.json` in `build.outDir` whenever the host waits for
+federation initialization and `build.modulePreload !== false`. Both options are
+read from the client environment, so frameworks that enable `build.manifest`
+per environment, not at the root, such as React Router, get the file too. This
+works with both `hostInitInjectLocation: "html"` and `"entry"`, including builds
+without an HTML asset (for example Nitro, custom SSR, or CMS templates). SSR
+builds do not emit this file. Multiple federation configurations in one client
+build contribute to the same file.
+
+The file path is fixed, even when `build.manifest` is a custom path. Without
+`build.manifest` the file is not emitted, while the plugin's HTML preload hints
+are unchanged. Vite's `build.modulePreload: false` disables both the asset and
+those hints.
+
+```json
+{
+  "hostInit": ["assets/hostInit-abc.js", "assets/remoteEntry-def.js"],
+  "remoteEntries": ["https://remote.example/remoteEntry.js"],
+  "remoteManifests": ["https://other.example/mf-manifest.json"]
+}
+```
+
+Read this file from the **client build** when rendering your document and emit
+`<link rel="modulepreload" crossorigin href="…">` for each target. `hostInit`
+contains bundle-relative chunk filenames: prepend your public asset base or CDN
+URL. `remoteEntries` contains remote entry URLs as configured (including
+root-relative URLs); use these unchanged. The lists use the same targets as the
+plugin's HTML hints and include transitive static imports, excluding lazy share
+providers. They do not include remote chunks whose hashes are only known to the
+remote build, nor React Router route modules, which React Router already
+preloads for each document. If you use `experimental.renderBuiltUrl`, apply the
+corresponding URL mapping in your renderer as well.
+
+Only statically known module/ESM entry URLs are included. Unresolved relative
+URLs, script remotes, and entries registered only at runtime are omitted.
+Remotes registered by a manifest are listed in `remoteManifests` instead: emit
+`<link rel="preload" as="fetch" crossorigin href="…">` for those. All lists are
+deduplicated and may be empty.
+
+For example, render the links in your server document's `<head>`:
+
+```js
+import { readFile } from 'node:fs/promises';
+
+const targets = JSON.parse(
+  await readFile('./dist/client/.vite/mf-preload.json', 'utf8')
+);
+const clientBase = '/application/'; // Match the client build's base.
+const hrefs = new Set([
+  ...targets.remoteEntries,
+  ...targets.hostInit.map((file) => clientBase + file),
+]);
+const escapeAttr = (value) => value.replace(/&/g, '&amp;').replace(/"/g, '&quot;');
+const preloadLinks = [...hrefs]
+  .map((href) => `<link rel="modulepreload" crossorigin href="${escapeAttr(href)}">`)
+  .join('');
+// Insert preloadLinks in the server-rendered <head>.
+```
+
+These are fetch hints; the existing host initialization still runs before the
+application entry.
+
 ## SSR runtime initialization
 
 For applications with configured remotes, SSR entries and modules importing
@@ -298,6 +399,8 @@ federation({
 - `"vm"` evaluates the graph in memory with `vm.SourceTextModule` and resolves shared packages through the Module Federation share scope.
 
 The `"vm"` strategy requires Node.js to run with `--experimental-vm-modules`. When unavailable, the loader warns once and falls back to `"temp-file"`. Vite 8 development uses `ModuleRunner`; this option primarily affects build and preview SSR entry loading.
+
+`"vm"` evaluates each remote build in its own `vm.Context`, which gets the host's Node and federation globals but not other `__`-prefixed host globals. Builtins such as `Array` come from that context, so `instanceof` checks between host and remote values can fail.
 
 `ssrEntryLoader` also accepts network and cache options:
 

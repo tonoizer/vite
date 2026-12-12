@@ -1,8 +1,9 @@
-import { existsSync, readFileSync, statSync, writeFileSync } from 'fs';
+import { existsSync, readFileSync } from 'fs';
 import { createRequire } from 'module';
 import * as path from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'url';
 import type {
+  AliasOptions,
   ConfigEnv,
   EnvironmentOptions,
   Plugin,
@@ -44,10 +45,6 @@ import {
 } from './utils/bundleHelpers';
 import { normalizePathForImport } from './utils/buildPaths';
 import { inlineDeferredPrebuildNamespaceHelper } from './utils/deferredPrebuildHelper';
-import {
-  isFederationControlChunk,
-  sanitizeFederationControlChunk,
-} from './utils/controlChunkSanitizer';
 import { pluginHostProvidesAllSharedHost } from './plugins/pluginHostProvidesAllSharedHost';
 import { pluginHostProvidesAllSharedRemote } from './plugins/pluginHostProvidesAllSharedRemote';
 import { getIgnoredOptionWarning } from './utils/hostProvidesAllShared';
@@ -80,6 +77,7 @@ import {
   getPackageName,
   getPackageNameFromNodeModulePath,
   hasPackageDependency,
+  isFile,
   isPackageExportAvailable,
   resolveImportPath,
   resolveModulePath,
@@ -99,6 +97,7 @@ import {
   SSR_ONLY_RUNTIME_PLUGINS,
 } from './utils/ssrCapabilities';
 import { getRuntimePluginSpecifier } from './utils/runtimePluginSpecifier';
+import { warnIfReactFamilySharesDiffer } from './utils/reactFamilyCoherence';
 import {
   getCommonSharedSubpaths,
   isAssetLikeImport,
@@ -296,7 +295,6 @@ type BundleChunkLike = {
 type BundleAssetLike = { type: 'asset'; fileName: string };
 type BundleLike = Record<string, BundleChunkLike | BundleAssetLike>;
 type NormalizedOutputOptionsLike = { dir?: string };
-type RenderedChunkLike = { fileName: string };
 
 function isOutputChunk(chunk: BundleLike[string]): chunk is BundleChunkLike {
   return chunk.type === 'chunk';
@@ -532,19 +530,11 @@ function collectLinkedSharedEntries(
   return [...additions];
 }
 
-function isFile(candidate: string): boolean {
-  try {
-    return statSync(candidate).isFile();
-  } catch {
-    return false;
-  }
-}
-
 // React Router's build plugin appends a synthetic `?__react-router-build-client-route`
-// entry per route that isn't a real module on disk, so it must be excluded before this
-// scan tries to read it as a source file.
+// (or `?route-chunk=<name>` with `splitRouteModules`) entry per route that isn't a real
+// module on disk, so it must be excluded before this scan tries to read it as a source file.
 function isReactRouterBuildClientRouteInput(entry: string): boolean {
-  return /[?&]__react-router-build-client-route(?:[=&]|$)/.test(entry);
+  return /[?&](?:__react-router-build-client-route(?:[=&]|$)|route-chunk=)/.test(entry);
 }
 
 /**
@@ -582,10 +572,14 @@ function registerEntryImports(
   options: NormalizedModuleFederationOptions,
   projectRoot: string,
   recordShared = true,
-  entryFiles: string[] = []
+  entryFiles: string[] = [],
+  alias: AliasOptions = []
 ): boolean {
   const sourceExtensions = ['.mjs', '.js', '.mts', '.ts', '.jsx', '.tsx', '.vue', '.svelte'];
   const root = path.resolve(projectRoot);
+  const aliases = Array.isArray(alias)
+    ? alias
+    : Object.entries(alias).map(([find, replacement]) => ({ find, replacement }));
   const pending: Array<{ file: string; preloadRemotes: boolean }> = [];
   const visited = new Map<string, boolean>();
   let hasJsxSource = false;
@@ -595,15 +589,24 @@ function registerEntryImports(
     preloadRemotes = false
   ) => {
     const cleanRequest = request.replace(/[?#].*$/, '');
+    // Entry modules reached through `resolve.alias` (`@/app`) belong to the startup graph too (#1599).
+    const matched = aliases.find(({ find }) =>
+      typeof find === 'string'
+        ? cleanRequest === find || cleanRequest.startsWith(`${find}/`)
+        : find.test(cleanRequest)
+    );
     if (
+      !matched &&
       !cleanRequest.startsWith('.') &&
       !cleanRequest.startsWith('/') &&
       !path.isAbsolute(cleanRequest)
     )
       return;
-    const base = cleanRequest.startsWith('/')
-      ? path.resolve(root, `.${cleanRequest}`)
-      : path.resolve(path.dirname(importer), cleanRequest);
+    const base = matched
+      ? path.resolve(root, cleanRequest.replace(matched.find, matched.replacement))
+      : cleanRequest.startsWith('/')
+        ? path.resolve(root, `.${cleanRequest}`)
+        : path.resolve(path.dirname(importer), cleanRequest);
     const relative = path.relative(root, base);
     if (relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) return;
     const candidates = [
@@ -786,11 +789,18 @@ function createEarlyVirtualModulesPlugin(options: NormalizedModuleFederationOpti
             options,
             root,
             true,
-            resolvedConfiguredEntryFiles
+            resolvedConfiguredEntryFiles,
+            config.resolve?.alias
           );
         } else {
           scanBuildEntryImports = () =>
-            registerEntryImports(options, root, false, resolvedConfiguredEntryFiles);
+            registerEntryImports(
+              options,
+              root,
+              false,
+              resolvedConfiguredEntryFiles,
+              config.resolve?.alias
+            );
         }
       }
 
@@ -1317,7 +1327,7 @@ function federation(mfUserOptions: ModuleFederationOptions): any[] {
         consumer?: string;
         build?: { ssr?: boolean | string };
         isProduction?: boolean;
-        resolve?: { conditions?: string[] };
+        resolve?: { conditions?: string[]; extensions?: string[] };
       };
     };
   };
@@ -1389,7 +1399,8 @@ function federation(mfUserOptions: ModuleFederationOptions): any[] {
       command,
       options,
       getLoadHookExportConditions(context, loadOptions),
-      importFalseExportUsage
+      importFalseExportUsage,
+      context.environment?.config?.resolve?.extensions
     );
     return 'refreshed';
   };
@@ -1779,6 +1790,7 @@ function federation(mfUserOptions: ModuleFederationOptions): any[] {
           isSsrConfig(config)
         );
         resolveSharedVersions(shared, config.root);
+        warnIfReactFamilySharesDiffer(shared);
         initVirtualModules(command, remoteEntryId, ssrCapabilities.enableSsrInitBootstrap, options);
       },
     },
@@ -2121,13 +2133,6 @@ function federation(mfUserOptions: ModuleFederationOptions): any[] {
           );
         }
 
-        for (const [fileName, chunk] of Object.entries(bundle)) {
-          if (!isOutputChunk(chunk)) continue;
-          if (!isFederationControlChunk(fileName, filename)) continue;
-
-          chunk.code = sanitizeFederationControlChunk(chunk.code, fileName, filename);
-        }
-
         // Break transitive proxy deadlock.
         //
         // Rollup's CJS plugin creates commonjs-proxy wrapper chunks for
@@ -2162,35 +2167,6 @@ function federation(mfUserOptions: ModuleFederationOptions): any[] {
               chunk.code = code;
             }
           }
-        }
-      },
-    },
-    {
-      name: 'module-federation-strip-empty-preload-helper',
-      enforce: 'post' as const,
-      apply: 'build' as const,
-      renderChunk(code: string, chunk: RenderedChunkLike) {
-        if (!isFederationControlChunk(chunk.fileName, filename)) return;
-
-        const nextCode = sanitizeFederationControlChunk(code, chunk.fileName, filename);
-
-        return nextCode === code ? null : { code: nextCode, map: null };
-      },
-      writeBundle(outputOptions: NormalizedOutputOptionsLike, bundle: BundleLike) {
-        if (!outputOptions.dir) return;
-
-        for (const chunk of Object.values(bundle)) {
-          if (!isOutputChunk(chunk)) continue;
-          if (!isFederationControlChunk(chunk.fileName, filename)) continue;
-
-          const outputPath = path.join(outputOptions.dir, chunk.fileName);
-          const nextCode = sanitizeFederationControlChunk(
-            readFileSync(outputPath, 'utf-8'),
-            chunk.fileName,
-            filename
-          );
-
-          writeFileSync(outputPath, nextCode);
         }
       },
     },
@@ -2238,15 +2214,13 @@ function federation(mfUserOptions: ModuleFederationOptions): any[] {
             !pluginPath.startsWith('\0') &&
             !pluginPath.startsWith('virtual:')
           ) {
-            let optimizeDep = pluginPath;
-            if (pluginPath === '@module-federation/dts-plugin/dynamic-remote-type-hints-plugin') {
-              try {
-                optimizeDep = normalizePathForImport(resolveImportPath(pluginPath));
-              } catch {
-                optimizeDep = pluginPath;
-              }
-            }
-            config.optimizeDeps!.include!.push(optimizeDep);
+            // The type hints plugin is a transitive dependency: the nested form resolves it
+            // through this package and still matches the bare runtime import (#1640).
+            config.optimizeDeps!.include!.push(
+              pluginPath === '@module-federation/dts-plugin/dynamic-remote-type-hints-plugin'
+                ? `@module-federation/vite > ${pluginPath}`
+                : pluginPath
+            );
           }
         });
 

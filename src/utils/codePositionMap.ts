@@ -19,8 +19,6 @@ const CONTROL_PAREN_KEYWORDS = new Set(['if', 'while', 'for', 'with', 'switch', 
 const STRING_PREFIX_WORDS = new Set([
   ...REGEX_PREFIX_KEYWORDS,
   'as',
-  'do',
-  'else',
   'export',
   'extends',
   'from',
@@ -479,15 +477,17 @@ export function createCodePositionMap(
       const start = index++;
       while (isIdentifierPart(code[index])) index++;
       const word = code.slice(start, index);
-      if (CONTROL_PAREN_KEYWORDS.has(word)) {
-        // A method named `if`/`while`/etc. still ends an expression when called.
-        if (previousCodeChar(code, start, positions) !== '.') pendingControlParen = word;
-      } else if (word === 'await' && controlKeyword === 'for') {
-        pendingControlParen = controlKeyword;
+      const isControlParen = CONTROL_PAREN_KEYWORDS.has(word);
+      canStartRegex = REGEX_PREFIX_KEYWORDS.has(word);
+      if (isControlParen || canStartRegex) {
+        let previous = start - 1;
+        while (previous >= 0 && (isWhitespace(code[previous]) || !positions[previous])) previous--;
+        // A property named `if`/`else`/etc. is not a keyword: `a.else / 2` is a division.
+        // A spread (`...await /re/`) keeps the keyword.
+        if (code[previous] === '.' && code[previous - 1] !== '.') canStartRegex = false;
+        else if (isControlParen) pendingControlParen = word;
+        else if (word === 'await' && controlKeyword === 'for') pendingControlParen = controlKeyword;
       }
-      // A member named like a keyword (`node.return / 2`) is an operand, not the keyword.
-      canStartRegex =
-        REGEX_PREFIX_KEYWORDS.has(word) && previousCodeChar(code, start, positions) !== '.';
       continue;
     }
     if (isAsciiDigit(char.charCodeAt(0))) {

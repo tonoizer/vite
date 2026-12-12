@@ -2009,6 +2009,51 @@ describe('vite:module-federation-early-init', () => {
     }
   });
 
+  it('follows resolve.alias imports while scanning entry remotes', () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'mf-entry-alias-remote-'));
+    mkdirSync(path.join(root, 'src'), { recursive: true });
+    writeFileSync(
+      path.join(root, 'index.html'),
+      '<script type="module" src="/src/main.tsx"></script>'
+    );
+    writeFileSync(path.join(root, 'src/main.tsx'), 'import "@/app"; import "~app"');
+    writeFileSync(path.join(root, 'src/app.tsx'), 'import { Button } from "lib/ui"');
+    writeFileSync(path.join(root, 'src/other.tsx'), 'import { Card } from "lib/card"');
+
+    try {
+      const plugins = federation({
+        name: 'entry-alias-remote',
+        remotes: {
+          lib: { name: 'lib', type: 'module', entry: '/lib/remoteEntry.js' },
+        },
+      }) as Plugin[];
+      const early = plugins.find((plugin) => plugin.name === 'vite:module-federation-early-init');
+      const owner = plugins.find((plugin) => plugin.name === 'module-federation-vite') as
+        | (Plugin & { _options: NormalizedModuleFederationOptions })
+        | undefined;
+      if (!early || !owner) throw new Error('module federation plugins not found');
+
+      runConfig(
+        early,
+        { meta: {} } as ConfigPluginContext,
+        {
+          root,
+          resolve: {
+            alias: [
+              { find: '@', replacement: path.join(root, 'src') },
+              { find: /^~app$/, replacement: path.join(root, 'src/other') },
+            ],
+          },
+        } as UserConfig,
+        { command: 'serve', mode: 'test' }
+      );
+
+      expect(getPreloadRemotes(owner._options)).toEqual(new Set(['lib/ui', 'lib/card']));
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('scans build entry imports after configResolved generated sources exist', () => {
     const root = mkdtempSync(path.join(tmpdir(), 'mf-entry-generated-remote-'));
     mkdirSync(path.join(root, 'src/routes'), { recursive: true });
@@ -4077,7 +4122,7 @@ describe('vite:module-federation-early-init', () => {
     expect(config.optimizeDeps.needsInterop).toBeUndefined();
   });
 
-  it('resolves only the dts hints runtime plugin for optimizeDeps', () => {
+  it('nests only the dts hints runtime plugin for optimizeDeps', () => {
     const dtsHintsPlugin = '@module-federation/dts-plugin/dynamic-remote-type-hints-plugin';
     const userPlugin = '@module-federation/runtime-core';
     const plugin = (
@@ -4102,13 +4147,7 @@ describe('vite:module-federation-early-init', () => {
 
     expect(config.optimizeDeps.include).not.toContain(dtsHintsPlugin);
     expect(config.optimizeDeps.include).toContain(userPlugin);
-    expect(
-      config.optimizeDeps.include.some(
-        (dep: string) =>
-          dep.includes('@module-federation/dts-plugin') &&
-          dep.includes('dynamic-remote-type-hints-plugin')
-      )
-    ).toBe(true);
+    expect(config.optimizeDeps.include).toContain(`@module-federation/vite > ${dtsHintsPlugin}`);
   });
 
   it('aliases runtime to the ESM entry for non-Rolldown optimizeDeps', () => {

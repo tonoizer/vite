@@ -1,4 +1,4 @@
-import { type Dirent, existsSync, readFileSync, readdirSync, realpathSync } from 'fs';
+import { type Dirent, existsSync, readFileSync, readdirSync, realpathSync, statSync } from 'fs';
 import { createRequire } from 'module';
 import { createHash } from 'node:crypto';
 import * as path from 'node:path';
@@ -39,6 +39,9 @@ const reachableDependencyNames = new Map<string, Set<string>>();
 // every store entry once per name is still quadratic in a large workspace. Only
 // candidate package.json paths are kept, in scan order, and read on lookup.
 const pnpmStorePackageIndexCache = new Map<string, Map<string, string[]>>();
+// Packages of shares whose `import` is a project path. They are local source, never a pnpm store
+// entry, so a lookup that misses must not index the whole store for them (#1588).
+export const localSourcePackages = new Set<string>();
 
 export function setPackageDetectionCwd(cwd: string) {
   packageDetectionCwd = cwd;
@@ -71,6 +74,7 @@ type PackageEntryConditions = {
   cwd?: string;
   packageName?: string;
   conditions?: string[];
+  resolveExtensions?: string[];
   resolveSubpathWithRequire?: boolean;
   fromResolvedEntry?: string;
 };
@@ -651,7 +655,7 @@ export function getInstalledPackageJson(
 ): InstalledPackageJson | undefined {
   const cwd = opts?.cwd || getPackageDetectionCwd();
   const packageName = opts?.packageName || getPackageName(pkg);
-  const cacheKey = `${cwd}\0${pkg}\0${packageName}\0${opts?.fromResolvedEntry ?? ''}`;
+  const cacheKey = `${cwd}\0${pkg}\0${packageName}\0${opts?.fromResolvedEntry ?? ''}\0${localSourcePackages.has(packageName)}`;
   if (installedPackageJsonCache.has(cacheKey)) {
     return installedPackageJsonCache.get(cacheKey);
   }
@@ -718,7 +722,8 @@ function resolveInstalledPackageJson(
   }
 
   return (
-    findPackageInDependents(packageName, cwd)?.copy ?? findPackageInPnpmStore(packageName, cwd)
+    findPackageInDependents(packageName, cwd)?.copy ??
+    (localSourcePackages.has(packageName) ? undefined : findPackageInPnpmStore(packageName, cwd))
   );
 }
 
@@ -1023,12 +1028,56 @@ export function getInstalledPackageEntry(
     getPackageExportsTarget(pkg, packageName, packageJson.exports),
     opts?.conditions
   );
+  if (exportsEntry) {
+    const exportsPath = path.join(installed.dir, exportsEntry);
+    return resolveExportsTargetFile(exportsPath, opts?.resolveExtensions) ?? exportsPath;
+  }
   const explicitEntry =
-    exportsEntry ||
     (typeof packageJson.module === 'string' ? packageJson.module : undefined) ||
     (typeof packageJson.main === 'string' ? packageJson.main : undefined) ||
-    'index.js';
-  return path.join(installed.dir, explicitEntry);
+    (packageJson.exports === undefined ? 'index.js' : undefined);
+  return explicitEntry && path.join(installed.dir, explicitEntry);
+}
+
+/**
+ * Vite's default `resolve.extensions` (from Vite's unexported `DEFAULT_EXTENSIONS`)
+ *
+ * Used to resolve extensions when no configuration context can provide them.
+ */
+const DEFAULT_RESOLVE_EXTENSIONS = ['.mjs', '.js', '.mts', '.ts', '.jsx', '.tsx', '.json'];
+const MODULE_EXTENSIONS = new Set([...DEFAULT_RESOLVE_EXTENSIONS, '.cjs', '.cts']);
+
+export function isFile(candidate: string): boolean {
+  try {
+    return statSync(candidate).isFile();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Maps an export path that lacks an extension in the way Vite does, by appending extensions
+ * to the path in the order specified until something matches.
+ *
+ * If the path already has an extension, it is passed through unmodified.
+ *
+ * Returns undefined if no match can be found.
+ */
+function resolveExportsTargetFile(
+  target: string,
+  extensions: readonly string[] = DEFAULT_RESOLVE_EXTENSIONS
+): string | undefined {
+  const ext = path.extname(target);
+  if (ext && (MODULE_EXTENSIONS.has(ext) || extensions.includes(ext))) return target;
+  if (isFile(target)) return target;
+  for (const ext of extensions) {
+    if (isFile(target + ext)) return target + ext;
+  }
+  for (const ext of extensions) {
+    const candidate = path.join(target, 'index' + ext);
+    if (isFile(candidate)) return candidate;
+  }
+  return undefined;
 }
 
 /** Detect Vite 8+ (Rolldown) from the Vite version on the plugin hook context. */

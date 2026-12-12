@@ -1,6 +1,6 @@
 import { readFileSync } from 'fs';
-import { spawnSync } from 'node:child_process';
 import { createRequire } from 'module';
+import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'url';
 import { parseAst } from 'vite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -10,6 +10,7 @@ import {
   normalizeModuleFederationOptions,
   ShareItem,
 } from '../../utils/normalizeModuleFederationOptions';
+import { findPackageFrom, getInstalledPackageJson } from '../../utils/packageUtils';
 import { getSharedExportConditions } from '../../utils/sharedExportConditions';
 import { setTreeShakingBuildMode } from '../../utils/treeShaking';
 import {
@@ -32,7 +33,6 @@ import {
   writeLoadShareModule,
   writePreBuildLibPath,
 } from '../virtualShared_preBuild';
-import { findPackageFrom, getInstalledPackageJson } from '../../utils/packageUtils';
 
 const { writeSyncSpy, mfWarnSpy } = vi.hoisted(() => ({
   writeSyncSpy: vi.fn(),
@@ -109,6 +109,7 @@ vi.mock('../../utils/logger', () => ({
 type PackageUtils = typeof import('../../utils/packageUtils');
 
 vi.mock('../../utils/packageUtils', async (importOriginal) => ({
+  localSourcePackages: new Set(),
   // The shared-cache key format must come from the real module; copies here drift from it.
   getSharedCacheDescriptor: (await importOriginal<PackageUtils>()).getSharedCacheDescriptor,
   sharedCacheHelperCode: (await importOriginal<PackageUtils>()).sharedCacheHelperCode,
@@ -147,6 +148,9 @@ vi.mock('../../utils/packageUtils', async (importOriginal) => ({
     }
     if (pkg === 'mock-package-cjs-star-entry') {
       return '/repo/apps/remote/node_modules/mock-package-cjs-star-entry/index.mjs';
+    }
+    if (pkg === 'mock-package-empty-cjs-star-entry') {
+      return '/repo/apps/remote/node_modules/mock-package-empty-cjs-star-entry/index.mjs';
     }
     if (pkg === 'mock-package-nested-template-literal') {
       return '/repo/apps/remote/node_modules/mock-package-nested-template-literal/index.js';
@@ -376,16 +380,16 @@ vi.mock('../../utils/packageUtils', async (importOriginal) => ({
         packageJson: {
           name: 'runtime-consumer',
           dependencies: {
-            '@module-federation/enhanced': '^2.9.2',
+            '@module-federation/enhanced': '^2.9.7',
             react: '^19.0.0',
           },
         },
       };
     }
     const entryDependencies: Record<string, Record<string, string>> = {
-      'static-entry-consumer': { '@module-federation/runtime': '^2.9.2', vue: '^3.5.0' },
+      'static-entry-consumer': { '@module-federation/runtime': '^2.9.7', vue: '^3.5.0' },
       'transitive-entry-consumer': { 'runtime-bridge': '1.0.0' },
-      'runtime-bridge': { '@module-federation/runtime': '^2.9.2', vue: '^3.5.0' },
+      'runtime-bridge': { '@module-federation/runtime': '^2.9.7', vue: '^3.5.0' },
     };
     if (entryDependencies[pkg]) {
       return {
@@ -457,6 +461,10 @@ vi.mock('fs', () => ({
       filePath.endsWith('/mock-package-cjs-star-entry/index.mjs') ||
       filePath.endsWith('node_modules/mock-package-cjs-star-entry/index.cjs') ||
       filePath.endsWith('/mock-package-cjs-star-entry/index.cjs') ||
+      filePath.endsWith('node_modules/mock-package-empty-cjs-star-entry/index.mjs') ||
+      filePath.endsWith('/mock-package-empty-cjs-star-entry/index.mjs') ||
+      filePath.endsWith('node_modules/mock-package-empty-cjs-star-entry/models.cjs') ||
+      filePath.endsWith('/mock-package-empty-cjs-star-entry/models.cjs') ||
       filePath.endsWith('node_modules/mock-package-nested-template-literal/index.js') ||
       filePath.endsWith('/mock-package-nested-template-literal/index.js') ||
       filePath.endsWith('node_modules/mock-package-dual-shape/dist/browser.js') ||
@@ -708,6 +716,13 @@ export const buttonBase = 1;`;
     }
     if (filePath.endsWith('node_modules/mock-package-cjs-star-entry/index.cjs')) {
       return 'module.exports = { fromCommonJs: true };';
+    }
+    if (filePath.endsWith('node_modules/mock-package-empty-cjs-star-entry/index.mjs')) {
+      return "export const visible = 1;\nexport * from './models.cjs';";
+    }
+    if (filePath.endsWith('node_modules/mock-package-empty-cjs-star-entry/models.cjs')) {
+      // What TypeScript emits for a module that only re-exports types.
+      return '"use strict";\nObject.defineProperty(exports, "__esModule", { value: true });';
     }
     if (filePath.endsWith('node_modules/mock-package-nested-template-literal/index.js')) {
       // Markup assembled from template literals nested inside the `${...}`
@@ -1168,6 +1183,12 @@ vi.mock('module', async (importOriginal) => {
           return {
             fromCommonJs: true,
           };
+        }
+        if (pkg.endsWith('/mock-package-empty-cjs-star-entry/models.cjs')) {
+          return { __esModule: true };
+        }
+        if (pkg.endsWith('/repo/packages/hidden.cjs')) {
+          throw new ReferenceError('window is not defined');
         }
         if (pkg.endsWith('/react/jsx-runtime.js')) {
           return {
@@ -3291,6 +3312,16 @@ describe('writeLoadShareModule', () => {
     ).toEqual(['fromCommonJs']);
   });
 
+  it('keeps a barrel complete when a CommonJS re-export has no runtime exports', () => {
+    expect(
+      getSharedNamedExports('mock-package-empty-cjs-star-entry', undefined, [
+        'node',
+        'import',
+        'default',
+      ])
+    ).toEqual(['visible']);
+  });
+
   it('detects named exports past a nested template literal interpolation', () => {
     const readFileSyncMock = vi.mocked(readFileSync);
     readFileSyncMock.mockClear();
@@ -3902,6 +3933,10 @@ describe('writeLoadShareModule', () => {
 
     expect(generatedCode).not.toContain('import "mock-import-id";');
     expect(generatedCode).not.toContain('import("workspace-shared-lib")');
+    // React Router's build compiles this wrapper, so the fallback must not depend on DEV (#1621).
+    expect(generatedCode).toContain(
+      "if (import.meta.env.SSR || typeof __mfLocalShare !== 'undefined') {"
+    );
   });
 
   it('uses sync local fallback in build mode for SSR and lazy init on client', () => {
@@ -4948,7 +4983,7 @@ describe('writeLoadShareModule', () => {
       dir: '/repo/apps/remote/node_modules/bridge-1565',
       packageJson: {
         name: 'bridge-1565',
-        dependencies: { '@module-federation/runtime': '^2.9.2' },
+        dependencies: { '@module-federation/runtime': '^2.9.7' },
       },
     };
     const installedPackageJson = vi.mocked(getInstalledPackageJson);
