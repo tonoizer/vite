@@ -79,7 +79,10 @@ export const expression: fc.Arbitrary<string> = fc.oneof(
     'a ? b : /c/',
     'a.export',
     'a?.b',
-    'void /x/'
+    'void /x/',
+    // A spread keeps the keyword after it (#1595).
+    '[...typeof /re/]',
+    '{ ...void /re/ }'
   ),
   stringLiteral,
   regexLiteral,

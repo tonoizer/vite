@@ -1,13 +1,13 @@
 # Fix history ledger
 
-Every `fix:` commit in this repository's history (565), and how its bug is guarded today. 
+Every `fix:` commit in this repository's history (600), and how its bug is guarded today.
 Generated from `git log`; the property mapping was reviewed by hand.
 
-| Guard | Fixes |
-|---|---|
-| Property test that states the bug's invariant | 41 |
-| Example, integration or e2e test added by the fixing commit | 446 |
-| No test in the fixing commit | 78 |
+| Guard                                                       | Fixes |
+| ----------------------------------------------------------- | ----- |
+| Property test that states the bug's invariant               | 43    |
+| Example, integration or e2e test added by the fixing commit | 478   |
+| No test in the fixing commit                                | 79    |
 
 Most fixes are plugin and build-pipeline behaviour (Vite hooks, generated runtime code, browser and SSR flows). Their invariants only hold in a real build, so they stay covered by the example, integration and e2e tests the fixes added. The property tests cover the pure modules where the same bug class kept coming back: the lexical scanner, the named-export and import scanners, HTML entry rewriting, option serialization, package `exports` resolution, shared-key matching, and path, URL and id helpers.
 
@@ -17,54 +17,88 @@ Oracles: Babel (`@babel/parser`) for JavaScript, JSX and TypeScript syntax; Node
 
 ## Fixes guarded by a property test
 
-"Replay" runs the property at the fix's parent commit and at the fix itself.
+"Replay" runs the property at the fix's parent commit and at the fix itself, or reverts the fix in today's code.
 
-| Fix | Commit | Subject | Property test | Notes |
-|---|---|---|---|---|
-| #1538 | `79697d4` | fix: ignore assignments to a member named export in the shared export… | `sharedNamedExports.property` | replay: passes before; at the fix fails on `x = a.export⏎const …` (fixed here) |
-| #1456 | `04a4c30` | fix: preserve shared exports after nested templates and regex literal… | `codePositionMap.property` | replay: fails before on `if (a) /re/`; at the fix only on `a.return / b` (fixed here) |
-| #1443 | `0e612a2` | fix: match path-derived shared entries by reversing the package's exports | `packageUtils.property` | replay: fails before, passes at the fix |
-| #1365 | `d1682ea` | fix(ssr): ignore import-like text in comments and strings in the temp-file loader | `codePositionMap.property` |  |
-| #1339 | `bea1d45` | fix: align aliased shared keys with runtime requests | `sharedKeyMatcher.property` |  |
-| #1315 | `262e706` | fix: preserve singleton sharing with commented exports | `codePositionMap.property`, `sharedNamedExports.property` |  |
-| #1302 | `db6c1dd` | fix: shorten chunk names to fix ENAMETOOLONG | `runtimeHelpers.property` | replay: fails before, passes at the fix |
-| #1305 | `724ea52` | fix: detect minified star re-exports | `sharedNamedExports.property` |  |
-| #1212 | `bccd7f6` | fix: serialize method shorthand and skip native functions in runtime options | `serializeRuntimeOptions.property` | replay: fails before on plain method shorthand; at the fix only on quoted method names (fixed here) |
-| #1215 | `39ba3aa` | fix: align SSR and wildcard shared-key matching | `sharedKeyMatcher.property` | replay: API absent before; at the fix fails on the import:false inconsistency (fixed here) |
-| #1213 | `c4b1354` | fix: format IPv6 Vite server.host in HTTP/WS origins | `pathUtils.property` |  |
-| #1211 | `c3dd2ee` | fix: inject federation init into attributed and uppercase head tags | `htmlEntryUtils.property` |  |
-| #1206 | `0e67309` | fix: harden scanner and dependencies | `codePositionMap.property` |  |
-| #1201 | `f5b16d4` | fix: ignore members named export in object and type literals | `sharedNamedExports.property` | replay: fails before on a nested template; later bug classes at the fix |
-| #1195 | `cf29900` | fix: preserve exports after scanner failure | `sharedNamedExports.property` |  |
-| #1189 | `d6a5b45` | fix: harden module import scanner | `codePositionMap.property`, `htmlEntryUtils.property` |  |
-| #1188 | `ef6edb3` | fix: fix shared export method detection | `sharedNamedExports.property` |  |
-| #1186 | `ee75ea6` | fix: ignore type-only imports in expose preflight | `htmlEntryUtils.property` |  |
-| #1167 | `95602cd` | fix: make dev virtual IDs deterministic | `runtimeHelpers.property` | partial: in-process determinism only; cross-restart stability is not checked |
-| #1165 | `c368e11` | fix: manage semicolonless JSX export scanning | `codePositionMap.property`, `sharedNamedExports.property` |  |
-| #1159 | `15da3d4` | fix: honor vite-ignore during dev transforms | `htmlEntryUtils.property` |  |
-| #1111 | `f52dda9` | fix: invalidate stale shared-key cache | `sharedKeyMatcher.property` |  |
-| #1086 | `611c5f1` | fix: ignore export member method calls | `sharedNamedExports.property` |  |
-| #1010 | `b42a882` | fix: detect multi-declarator named exports | `sharedNamedExports.property` | replay: fails before on a nested template; later bug classes at the fix |
-| #1008 | `63c74d3` | fix: keep nested template literals from desyncing shared export scan | `codePositionMap.property`, `sharedNamedExports.property` |  |
-| #991 | `016f3d8` | fix: tolerate trailing commas in export lists during named-export detection | `sharedNamedExports.property` | replay: fails before on a nested template; later bug classes at the fix |
-| #979 | `49c0eb9` | fix: preserve singleton sharing for TypeScript generic exports | `sharedNamedExports.property` |  |
-| #963 | `d3323c7` | fix: fix cold root remote imports | `htmlEntryUtils.property` | partial: the import scanner it added; the cold-start plugin flow is not |
-| #945 | `321d7db` | fix: bound SSR remote response body size | `runtimeHelpers.property` | replay: fails before, passes at the fix |
-| #937 | `b53fd2e` | fix: fix scan complete flag when `default` gets reexported | `sharedNamedExports.property` | partial: `export { x as default }` is generated; `export { default } from` is not |
-| #918 | `76e222d` | fix: resolve lazy shared providers | `codePositionMap.property` | partial: the commit introduced the lexical scanner; the provider behaviour is e2e |
-| #901 | `1124043` | fix: preserve repeated runtime plugin option values | `serializeRuntimeOptions.property` | replay: fails before on a repeated value; at the fix only on -0 (fixed here) |
-| #898 | `b62aaee` | fix: support star re-exports in shared modules | `sharedNamedExports.property` | replay: fails before; later bug classes at the fix |
-| #893 | `1ecfcc1` | fix: infer publicPath "auto" for a relative Vite base | `pathUtils.property` |  |
-| #890 | `0a9ff20` | fix: resolve wildcard subpath patterns in package exports | `packageUtils.property` |  |
-| #856 | `ef786e3` | fix: ignore federated specifiers inside comments and strings | `codePositionMap.property` |  |
-| #786 | `701a696` | fix: respect entryFileNames directory for bootstrap file output | `pathUtils.property` | partial: import rebasing from the moved bootstrap file; deriving the directory is build-level |
-| #781 | `7963050` | fix: detect enum and destructuring exports when scanning shared named… | `sharedNamedExports.property` |  |
-| #593 | `a5ad203` | fix: handle scoped package names in remote string parsing | `runtimeHelpers.property` |  |
-| #529 | `658d130` | fix: improve transformIndexHtml to support CSP | `htmlEntryUtils.property` | partial: the rewrite to an external proxy script; the plugin wiring is covered by example tests |
-| #465 | `2c8eacb` | fix: manage race condition with html scripts | `htmlEntryUtils.property` | partial: every module entry is proxied; init ordering itself is an e2e concern |
+| Fix   | Commit    | Subject                                                                           | Property test                                             | Notes                                                                                               |
+| ----- | --------- | --------------------------------------------------------------------------------- | --------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| #1595 | `3c241af` | fix: keep spread keywords as regex prefixes                                       | `codePositionMap.property`                                | replay: reverting the fix makes the property fail (`x = { ...void /re/ }`)                          |
+| #1593 | `d9b661e` | fix: mask regex literals after `else` and `do`                                    | `codePositionMap.property`                                | replay: reverting the fix makes the property fail (`else /re/.test(b)`); found independently here   |
+| #1538 | `79697d4` | fix: ignore assignments to a member named export in the shared export…            | `sharedNamedExports.property`                             | replay: passes before; at the fix fails on `x = a.export⏎const …` (fixed here)                      |
+| #1456 | `04a4c30` | fix: preserve shared exports after nested templates and regex literal…            | `codePositionMap.property`                                | replay: fails before on `if (a) /re/`; at the fix only on `a.return / b` (fixed here)               |
+| #1443 | `0e612a2` | fix: match path-derived shared entries by reversing the package's exports         | `packageUtils.property`                                   | replay: fails before, passes at the fix                                                             |
+| #1365 | `d1682ea` | fix(ssr): ignore import-like text in comments and strings in the temp-file loader | `codePositionMap.property`                                |                                                                                                     |
+| #1339 | `bea1d45` | fix: align aliased shared keys with runtime requests                              | `sharedKeyMatcher.property`                               |                                                                                                     |
+| #1315 | `262e706` | fix: preserve singleton sharing with commented exports                            | `codePositionMap.property`, `sharedNamedExports.property` |                                                                                                     |
+| #1302 | `db6c1dd` | fix: shorten chunk names to fix ENAMETOOLONG                                      | `runtimeHelpers.property`                                 | replay: fails before, passes at the fix                                                             |
+| #1305 | `724ea52` | fix: detect minified star re-exports                                              | `sharedNamedExports.property`                             |                                                                                                     |
+| #1212 | `bccd7f6` | fix: serialize method shorthand and skip native functions in runtime options      | `serializeRuntimeOptions.property`                        | replay: fails before on plain method shorthand; at the fix only on quoted method names (fixed here) |
+| #1215 | `39ba3aa` | fix: align SSR and wildcard shared-key matching                                   | `sharedKeyMatcher.property`                               | replay: API absent before; at the fix fails on the import:false inconsistency (fixed here)          |
+| #1213 | `c4b1354` | fix: format IPv6 Vite server.host in HTTP/WS origins                              | `pathUtils.property`                                      |                                                                                                     |
+| #1211 | `c3dd2ee` | fix: inject federation init into attributed and uppercase head tags               | `htmlEntryUtils.property`                                 |                                                                                                     |
+| #1206 | `0e67309` | fix: harden scanner and dependencies                                              | `codePositionMap.property`                                |                                                                                                     |
+| #1201 | `f5b16d4` | fix: ignore members named export in object and type literals                      | `sharedNamedExports.property`                             | replay: fails before on a nested template; later bug classes at the fix                             |
+| #1195 | `cf29900` | fix: preserve exports after scanner failure                                       | `sharedNamedExports.property`                             |                                                                                                     |
+| #1189 | `d6a5b45` | fix: harden module import scanner                                                 | `codePositionMap.property`, `htmlEntryUtils.property`     |                                                                                                     |
+| #1188 | `ef6edb3` | fix: fix shared export method detection                                           | `sharedNamedExports.property`                             |                                                                                                     |
+| #1186 | `ee75ea6` | fix: ignore type-only imports in expose preflight                                 | `htmlEntryUtils.property`                                 |                                                                                                     |
+| #1167 | `95602cd` | fix: make dev virtual IDs deterministic                                           | `runtimeHelpers.property`                                 | partial: in-process determinism only; cross-restart stability is not checked                        |
+| #1165 | `c368e11` | fix: manage semicolonless JSX export scanning                                     | `codePositionMap.property`, `sharedNamedExports.property` |                                                                                                     |
+| #1159 | `15da3d4` | fix: honor vite-ignore during dev transforms                                      | `htmlEntryUtils.property`                                 |                                                                                                     |
+| #1111 | `f52dda9` | fix: invalidate stale shared-key cache                                            | `sharedKeyMatcher.property`                               |                                                                                                     |
+| #1086 | `611c5f1` | fix: ignore export member method calls                                            | `sharedNamedExports.property`                             |                                                                                                     |
+| #1010 | `b42a882` | fix: detect multi-declarator named exports                                        | `sharedNamedExports.property`                             | replay: fails before on a nested template; later bug classes at the fix                             |
+| #1008 | `63c74d3` | fix: keep nested template literals from desyncing shared export scan              | `codePositionMap.property`, `sharedNamedExports.property` |                                                                                                     |
+| #991  | `016f3d8` | fix: tolerate trailing commas in export lists during named-export detection       | `sharedNamedExports.property`                             | replay: fails before on a nested template; later bug classes at the fix                             |
+| #979  | `49c0eb9` | fix: preserve singleton sharing for TypeScript generic exports                    | `sharedNamedExports.property`                             |                                                                                                     |
+| #963  | `d3323c7` | fix: fix cold root remote imports                                                 | `htmlEntryUtils.property`                                 | partial: the import scanner it added; the cold-start plugin flow is not                             |
+| #945  | `321d7db` | fix: bound SSR remote response body size                                          | `runtimeHelpers.property`                                 | replay: fails before, passes at the fix                                                             |
+| #937  | `b53fd2e` | fix: fix scan complete flag when `default` gets reexported                        | `sharedNamedExports.property`                             | partial: `export { x as default }` is generated; `export { default } from` is not                   |
+| #918  | `76e222d` | fix: resolve lazy shared providers                                                | `codePositionMap.property`                                | partial: the commit introduced the lexical scanner; the provider behaviour is e2e                   |
+| #901  | `1124043` | fix: preserve repeated runtime plugin option values                               | `serializeRuntimeOptions.property`                        | replay: fails before on a repeated value; at the fix only on -0 (fixed here)                        |
+| #898  | `b62aaee` | fix: support star re-exports in shared modules                                    | `sharedNamedExports.property`                             | replay: fails before; later bug classes at the fix                                                  |
+| #893  | `1ecfcc1` | fix: infer publicPath "auto" for a relative Vite base                             | `pathUtils.property`                                      |                                                                                                     |
+| #890  | `0a9ff20` | fix: resolve wildcard subpath patterns in package exports                         | `packageUtils.property`                                   |                                                                                                     |
+| #856  | `ef786e3` | fix: ignore federated specifiers inside comments and strings                      | `codePositionMap.property`                                |                                                                                                     |
+| #786  | `701a696` | fix: respect entryFileNames directory for bootstrap file output                   | `pathUtils.property`                                      | partial: import rebasing from the moved bootstrap file; deriving the directory is build-level       |
+| #781  | `7963050` | fix: detect enum and destructuring exports when scanning shared named…            | `sharedNamedExports.property`                             |                                                                                                     |
+| #593  | `a5ad203` | fix: handle scoped package names in remote string parsing                         | `runtimeHelpers.property`                                 |                                                                                                     |
+| #529  | `658d130` | fix: improve transformIndexHtml to support CSP                                    | `htmlEntryUtils.property`                                 | partial: the rewrite to an external proxy script; the plugin wiring is covered by example tests     |
+| #465  | `2c8eacb` | fix: manage race condition with html scripts                                      | `htmlEntryUtils.property`                                 | partial: every module entry is proxied; init ordering itself is an e2e concern                      |
 
 ## Fixes guarded by tests added in the fixing commit
 
+- #1641 `06eb178` fix: prebundle type-hints plugin once: `index.test.ts`
+- #1637 `5012e03` fix: emit preload data for React Router client builds: `entry.js`, `home.js`, `shared-plugins-app-build.test.ts` (+1)
+- #1636 `c203464` fix: pass Webpack hosts their scope: `virtualRemoteEntry.test.ts`
+- #1634 `1a83fc3` fix: resolve exported files using the same extension resolution logic as Vite: `host-provided-share-extensionless-exports-target.test.ts`, `packageUtils.test.ts`
+- #1631 `3e45e2e` fix: skip unused dependency subpath shares: `virtualRemoteEntry.test.ts`
+- #1632 `3cdb8d1` fix: order hostInit batches after resolution: `virtualRemoteEntry.test.ts`
+- #1628 `6156c89` fix: warm the host init chain from the entry bootstrap: `pluginAddEntry.test.ts`
+- #1626 `7690395` fix: avoid redeclaring chunk-scoped proxy aliases: `proxy-alias-deconflict.test.ts`
+- #1618 `a2af9bb` fix: warn when an external share leaves the local fallback intact: `virtualRemoteEntry.test.ts`
+- #1622 `7769f7d` fix: bind workspace shares synchronously in builds: `virtualShared_preBuild.test.ts`
+- #1620 `1b984e4` fix: keep remote entry source maps valid on Vite 5-7: `remote-entry-isolation.test.ts`, `sourcemap.test.ts`, `controlChunkSanitizer.test.ts`
+- #1619 `66d1310` fix: keep source map positions in rewritten modules: `sourcemap.test.ts`, `pluginAddEntry.test.ts`, `pluginLazyConsumeOnlyShares.test.ts` (+1)
+- #1617 `b62d853` fix: don't retry initializeSharing in dev so an offline remote fails fast: `virtualRemoteEntry.test.ts`
+- #1612 `994718d` fix: only rewrite HTML entries in generateBundle: `pluginAddEntry.test.ts`
+- #1613 `bb1805b` fix: fail the build when a parse timeout leaves the share map incomplete: `pluginProxySharedModule_preBuild.test.ts`
+- #1611 `c201d1e` fix: resolve SSR public paths and CommonJS containers: `ssrEntryLoader.runtime-commonjs.test.ts`
+- #1607 `82a9d7e` fix: keep bundler ignore hints on the SSR shared module import: `pluginAddEntryExternalRuntime.test.ts`, `ssrVmStrategy.test.ts`
+- #1604 `775bb8b` fix: wait for external runtime provider before warming remote entries: `pluginAddEntryExternalRuntime.test.ts`
+- #1606 `3dc80ef` fix: skip ?url CSS assets: `cssModuleHelpers.test.ts`
+- #1601 `435d809` fix: preload loaded-first remotes everywhere: `index.test.ts`, `pluginAddEntry.test.ts`
+- #1602 `6e2e1d9` fix: preload startup remote manifests: `pluginAddEntry.test.ts`
+- #1598 `11100d5` fix: seed prerequisites before deferred shares: `version-first-singleton-browser.test.ts`
+- #1596 `55dc8ad` fix: skip React Router split-route inputs: `pluginAddEntry.test.ts`
+- #1590 `69ab59e` fix: load only imported shares in remote builds and resolve alias-only shares: `coalesce-load-share.test.ts`, `pluginProxySharedModule_preBuild.test.ts`
+- #1589 `a2d4895` fix: avoid pnpm store scans for path-based shared imports: `pluginProxyRemotes.test.ts`, `pluginProxySharedModule_preBuild.test.ts`, `pluginSSRRemoteEntry.test.ts` (+2)
+- #1582 `04966f9` fix: emit configured remote entries in manifests: `manifest-remote-entries-browser.test.ts`, `pluginMFManifest.test.ts`
+- #1581 `33a6e74` fix: isolate vm SSR remote contexts: `ssrVmStrategy.test.ts`
+- #1579 `f5222af` fix: name the exports field in the error when a shared package has no root: `packageUtils.test.ts`
+- #1577 `d6c4691` fix(ssr): build the published SSR remote entry in a dedicated environment: `ssr-dedicated-environment.test.ts`, `normalizeModuleFederationOption.test.ts`, `remoteConsumerTarget.test.ts`
+- #1568 `8c6d6ca` fix(dev): keep a loaded version-first singleton over the pre-init snapshot: `dev-version-first-bound-share.test.ts`
+- #1570 `3ab8085` fix: avoid reentrant VM linking deadlocks: `ssr-vm-reentrant-linking.test.ts`, `ssrVmStrategy.test.ts`
+- #1572 `de88ed1` fix: keep named-export scan complete for an empty CommonJS re-export: `virtualShared_preBuild.test.ts`
 - #1567 `f27d5eb` fix(manifest): fall back to package.json version for buildVersion: `pluginMFManifest.test.ts`
 - #1566 `40eb3b8` fix: fix slow peer-singleton dependency walk: `pnpm-isolated-tooling-budget.test.ts`, `pluginProxySharedModule_preBuild.test.ts`, `pluginProxySharedModule_runtimeDependency.test.ts` (+2)
 - #1564 `00fece1` fix(ssr): keep a remote's server entry off the host's runtime instance: `ssr-remote-entry-instance.test.ts`, `virtualRemoteEntrySSR.test.ts`
@@ -203,7 +237,7 @@ Oracles: Babel (`@babel/parser`) for JavaScript, JSX and TypeScript syntax; Node
 - #1283 `77c8e2f` fix: exclude every instance's remote entry from parse tracking: `build.ts`, `multi-instance-parse-deadlock.test.ts`, `index.test.ts`
 - #1282 `f253ff4` fix: leave consume-only loadShare wrappers to the bundler's own chunking: `eager-manifest.spec.ts`, `shared-cache-deferred-exports.test.ts`, `index.test.ts` (+1)
 - #1280 `a88137c` fix(ssr): invalidate ModuleRunner on manifest revalidation: `ssrEntryLoader.test.ts`
-- #1279 `48e9a33` fix: coherent __prebuild__ sibling resolve for React family (patch skew #527): `entry.js`, `index.html`, `client.js` (+12)
+- #1279 `48e9a33` fix: coherent **prebuild** sibling resolve for React family (patch skew #527): `entry.js`, `index.html`, `client.js` (+12)
 - #1275 `ce1eb82` fix: keep React DOM fallbacks coherent: `pluginAddEntry.test.ts`, `virtualRemoteEntry.test.ts`
 - #1273 `92b56b7` fix: leave eager shares out of the pending-share seed barrier: `virtualRemoteEntry.test.ts`
 - #1271 `5951c63` fix: skip manifest entry prefetch: `pluginAddEntry.test.ts`
@@ -516,6 +550,7 @@ Oracles: Babel (`@babel/parser`) for JavaScript, JSX and TypeScript syntax; Node
 
 Mostly docs, examples, build configuration and release tooling.
 
+- #1639 `6013dee` fix: resolve Nuxt Vue fallback
 - #1547 `93102a5` fix: proxy shares before tsconfig-paths
 - #1542 `ae90d57` fix: skip seeding dependents of deferred shares
 - #1539 `f562bec` fix: keep solid-js wrapper synchronous
@@ -541,7 +576,7 @@ Mostly docs, examples, build configuration and release tooling.
 - #452 `7c0f2bf` fix: fix up SSR flow ✨
 - #448 `c9c7f50` fix: fix up path resolution in monorepo projects
 - #443 `af5200d` fix(pluginModuleParseEnd): replace fixed build timeout with idle timeout
-- #447 `0ee41a4` fix: prevent race condition 🏎️  in parallel processes
+- #447 `0ee41a4` fix: prevent race condition 🏎️ in parallel processes
 - #441 `8e32bae` fix(ci): enforce trusted-publisher release semantics
 - #440 `3c2c284` fix(ci): align trusted publisher environment casing
 - #433 `d4cf18e` fix: solve clash with multiple federations
