@@ -15,18 +15,27 @@ const REGEX_PREFIX_KEYWORDS = new Set([
 ]);
 const CONTROL_PAREN_KEYWORDS = new Set(['if', 'while', 'for', 'with', 'switch', 'catch']);
 // Words a string literal may directly follow without whitespace (`return"x"`,
-// `import'x'`, `as'name'`). After any other word, a quote is not a string start.
+// `export default"x"`, `import'x'`, `as'name'`, and the quoted method names of
+// minified code: `get"a-b"(){}`). After any other word, a quote is not a string start.
 const STRING_PREFIX_WORDS = new Set([
   ...REGEX_PREFIX_KEYWORDS,
+  'accessor',
   'as',
+  'async',
+  'default',
   'export',
   'extends',
   'from',
+  'get',
   'import',
+  'is',
   'keyof',
   'module',
   'of',
+  'readonly',
   'satisfies',
+  'set',
+  'static',
 ]);
 
 // The scanner tests every character, so ASCII is answered by char code and only

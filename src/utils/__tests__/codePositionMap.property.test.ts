@@ -188,6 +188,11 @@ describe('createCodePositionMap regressions found by the properties', () => {
     ['comment opener in JSX text', 'x = <p>use /* to open</p>\nexport const B = 1'],
     ['backslash ending a JSX attribute', 'x = <a title="C:\\">t</a>; export const B = 1'],
     ['shift before a regex', 'x=1<<f;y=/[<]/;export const B=1'],
+    ['string right after default', `export default"it's";export const B=1`],
+    [
+      'quoted method names after get, set, async and static',
+      `x={get"a'"(){},set"b'"(v){},async"c'"(){}};class K{static"d'"(){}}export const B=1`,
+    ],
   ])('%s', (_name, code) => {
     expect(lexicalMismatches(code, { jsx: true })).toEqual([]);
     expect(createCodePositionMap(code)[code.lastIndexOf('export')]).toBe(1);

@@ -131,7 +131,10 @@ export const statement: fc.Arbitrary<string> = fc.oneof(
     'foo.export(3)',
     'const q = { export: 1 }',
     'for (const k of [1]) /re/.test(k)',
-    'while (0) /re/.test(b)'
+    'while (0) /re/.test(b)',
+    // A string may follow these words directly (minified quoted method names).
+    `x = { get"a'b"() { return 1 }, async'c'() {} }`,
+    "class K { static'k'() {} }"
   )
 );
 
