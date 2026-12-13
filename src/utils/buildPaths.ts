@@ -16,7 +16,11 @@ export function rebaseImport(importSrc: string, dir: string): string {
 
   if (isAbsoluteUrl(importSrc)) return importSrc;
 
-  const normalizedDir = dir.replace(/^\/+|\/+$/g, '');
+  // `.` segments (`./static/js`, `static/./js`) add no directory level.
+  const normalizedDir = dir
+    .split('/')
+    .filter((segment) => segment && segment !== '.')
+    .join('/');
   if (!normalizedDir) return importSrc;
 
   const stripDirPrefix = (src: string, prefix: string) => {
@@ -36,7 +40,7 @@ export function rebaseImport(importSrc: string, dir: string): string {
     return remainder ? './' + remainder : './';
   }
 
-  const upLevels = normalizedDir.split('/').filter(Boolean).length;
+  const upLevels = normalizedDir.split('/').length;
   const prefix = upLevels > 0 ? '../'.repeat(upLevels) : './';
 
   if (importSrc.startsWith('./')) {

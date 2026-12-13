@@ -48,7 +48,9 @@ export function getSharedRuntimeKey(source: string, shareItem?: SharedKeyLookup[
   // 2. A prefix request maps `<base>/<rest>` to `<shareKey><rest>`, and the
   //    bare base to the share key's base: a runtime key never ends with `/`.
   const requestBase = request.slice(0, -1);
-  if (source === requestBase) return shareKey.endsWith('/') ? shareKey.slice(0, -1) : shareKey;
+  if (source === requestBase || source === request) {
+    return shareKey.endsWith('/') ? shareKey.slice(0, -1) : shareKey;
+  }
   if (source.startsWith(`${requestBase}/`)) return shareKey + source.slice(request.length);
 
   // 3. A source that is already concrete under the prefix share key (for
@@ -70,7 +72,9 @@ export function matchesSharedSource(
     return true;
   }
   if (request.endsWith('/')) return source === keyBase || source.startsWith(`${keyBase}/`);
+  // Same rule as the matcher below: `import: false` covers the configured key only.
   if (
+    shareItem?.shareConfig?.import !== false &&
     shareItem?.shareConfig?.request === undefined &&
     shareItem?.shareConfig?.shareKey === undefined &&
     getCommonSharedSubpaths(keyBase).includes(source)

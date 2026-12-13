@@ -169,18 +169,42 @@ export function rewriteEntryScripts(
   html: string,
   createProxySrc: (entrySrc: string) => string
 ): string {
-  const scriptTagRegex =
-    /<script\b(?=[^>]*\btype=["']module["'])(?=[^>]*\bsrc=["'][^"']+["'])([^>]*)>/gi;
+  // Comments are matched too, so a commented-out script tag is left alone.
+  const scriptTagRegex = /<!--[\s\S]*?(?:-->|$)|<script\b([^>]*)>/gi;
 
-  return html.replace(scriptTagRegex, (match, attrs) => {
+  return html.replace(scriptTagRegex, (match, attrs: string | undefined) => {
+    if (attrs === undefined) return match;
+    if (readHtmlAttribute(attrs, 'type')?.value.trim().toLowerCase() !== 'module') return match;
     if (/\svite-ignore(?:\s|=|\/|$)/i.test(attrs)) return match;
-    const srcMatch = attrs.match(/\bsrc=["']([^"']+)["']/i);
-    if (!srcMatch) return match;
-    const originalSrc = srcMatch[1];
+    const src = readHtmlAttribute(attrs, 'src');
+    const originalSrc = src?.value.trim();
+    if (!src || !originalSrc) return match;
     if (originalSrc.includes('@vite/client')) return match;
     const proxySrc = createProxySrc(originalSrc);
-    return match.replace(srcMatch[0], `src=${JSON.stringify(proxySrc)}`);
+    return `<script${attrs.slice(0, src.start)}src=${JSON.stringify(proxySrc)}${attrs.slice(src.end)}>`;
   });
+}
+
+/**
+ * The first `name=value` attribute in a tag's attribute text, quoted or not. The
+ * name must start the attribute, so `data-src` is not `src`. As in the HTML
+ * tokenizer, an unquoted value runs to whitespace or `>` (`src=/a.js?v=1`).
+ */
+function readHtmlAttribute(
+  attrs: string,
+  name: string
+): { value: string; start: number; end: number } | undefined {
+  const pattern = new RegExp(
+    `(?<=^|\\s)${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s"'>][^\\s>]*))`,
+    'i'
+  );
+  const match = pattern.exec(attrs);
+  if (!match) return undefined;
+  return {
+    value: match[1] ?? match[2] ?? match[3],
+    start: match.index,
+    end: match.index + match[0].length,
+  };
 }
 
 export function injectEntryScript(html: string, initSrc: string): string {

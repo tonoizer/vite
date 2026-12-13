@@ -156,7 +156,27 @@ function getSharedExportSource(source: string) {
   return {
     source: parts.length ? parts.join('') + source.slice(offset) : source,
     codePositions,
+    topLevel: getTopLevelPositions(source, codePositions),
   };
+}
+
+/**
+ * 1 where the code is outside every `{…}`, the only place an ES module export
+ * can be: `export` inside a TypeScript `namespace` or `declare module` block is
+ * not a module export. When the braces do not balance (a lexing miss), every
+ * position counts as top level, as if this check did not exist.
+ */
+function getTopLevelPositions(source: string, codePositions: Uint8Array): Uint8Array {
+  const topLevel = new Uint8Array(source.length);
+  let depth = 0;
+  for (let index = 0; index < source.length; index++) {
+    if (codePositions[index]) {
+      if (source[index] === '{') depth++;
+      else if (source[index] === '}' && --depth < 0) return topLevel.fill(1);
+    }
+    if (depth === 0) topLevel[index] = 1;
+  }
+  return depth === 0 ? topLevel : topLevel.fill(1);
 }
 
 function hasCodeMatch(source: string, regex: RegExp, codePositions: Uint8Array): boolean {
@@ -178,6 +198,29 @@ function isMemberName(source: string, index: number, codePositions: Uint8Array):
     previousCodeIndex--;
   }
   return source[previousCodeIndex] === '.';
+}
+
+const IDENTIFIER_PART_RE = /[$\u200C\u200D\p{ID_Continue}]/u;
+
+/**
+ * True when the keyword a scanner regex matched at `index` is real top-level
+ * syntax: code outside every block, not the tail of a longer identifier
+ * (`reexport`), and not a member name (`obj.export`). Semicolon-less code can put
+ * a declaration right after either one (`x = obj.export⏎const a = 1`), which
+ * would otherwise read as an export.
+ */
+function isKeywordAt(
+  source: string,
+  index: number,
+  codePositions: Uint8Array,
+  topLevel: Uint8Array
+): boolean {
+  return (
+    !!codePositions[index] &&
+    !!topLevel[index] &&
+    !IDENTIFIER_PART_RE.test(source[index - 1] ?? '') &&
+    !isMemberName(source, index, codePositions)
+  );
 }
 
 /** TypeScript `export = value`; an assignment to a member named `export` (`e.export = 'export'`) is not one. */
@@ -303,7 +346,9 @@ function getMutableExportsFromFile(
   visited.add(entryPath);
 
   try {
-    const { source, codePositions } = getSharedExportSource(readFileSync(entryPath, 'utf-8'));
+    const { source, codePositions, topLevel } = getSharedExportSource(
+      readFileSync(entryPath, 'utf-8')
+    );
     const mutableBindings = new Set<string>();
     const mutableExports = new Set<string>();
     let match: RegExpExecArray | null;
@@ -314,7 +359,7 @@ function getMutableExportsFromFile(
     let declarationScanIndex = 0;
     let braceDepth = 0;
     while ((match = declarationRegex.exec(source)) !== null) {
-      if (!codePositions[match.index]) continue;
+      if (!isKeywordAt(source, match.index, codePositions, topLevel)) continue;
       for (let index = declarationScanIndex; index < match.index; index++) {
         if (!codePositions[index]) continue;
         if (source[index] === '{') braceDepth++;
@@ -328,7 +373,7 @@ function getMutableExportsFromFile(
 
     const listRegex = /export\s*\{([^}]+)\}(?:\s*from\s*['"]([^'"]+)['"])?/g;
     while ((match = listRegex.exec(source)) !== null) {
-      if (!codePositions[match.index]) continue;
+      if (!isKeywordAt(source, match.index, codePositions, topLevel)) continue;
       const reExportPath = match[2]
         ? resolveReExportModule(entryPath, match[2], exportConditions)
         : undefined;
@@ -352,7 +397,7 @@ function getMutableExportsFromFile(
 
     const starExportRegex = /export\s*\*\s*from\s*['"]([^'"]+)['"]/g;
     while ((match = starExportRegex.exec(source)) !== null) {
-      if (!codePositions[match.index]) continue;
+      if (!isKeywordAt(source, match.index, codePositions, topLevel)) continue;
       const resolved = resolveReExportModule(entryPath, match[1], exportConditions);
       for (const name of getMutableExportsFromFile(resolved, exportConditions, visited)) {
         mutableExports.add(name);
@@ -497,19 +542,34 @@ function getAdditionalTopLevelDeclaratorNames(
 ): string[] | undefined {
   const names: string[] = [];
   let depth = 0;
+  // Whether the last token ended an operand, after which a line break ends the
+  // statement unless the next line continues the expression (ASI).
+  let afterOperand = false;
 
   for (let index = start; index < source.length; index++) {
     const char = source[index];
-    // Strings, templates (with their interpolations), regex literals and
-    // comments are masked by the shared code map, so commas, braces and
-    // `export` inside them never reach the declarator scan.
-    if (!codePositions[index]) continue;
+    // Strings, templates (with their interpolations), regex literals and JSX
+    // text are masked by the shared code map, and comments are blanked, so
+    // commas, braces and `export` inside them never reach the declarator scan.
+    if (!codePositions[index]) {
+      if (!/\s/.test(char)) afterOperand = true;
+      continue;
+    }
+    if (char === '\n' || char === '\r' || char === '\u2028' || char === '\u2029') {
+      // Semicolon-less code: `export let a = 1⏎x = 2, y = 3` declares only `a`.
+      if (depth === 0 && afterOperand && endsStatementAtLineBreak(source, index, codePositions)) {
+        return names;
+      }
+      continue;
+    }
+    if (/\s/.test(char)) continue;
     if (char === '<' && source[index + 1] === '/') {
       const jsxClosingTag = source
         .slice(index)
         .match(/^<\/\s*(?:[$_\p{ID_Start}][$_\u200C\u200D\p{ID_Continue}.:-]*\s*)?>/u);
       if (jsxClosingTag) {
         index += jsxClosingTag[0].length - 1;
+        afterOperand = true;
         continue;
       }
     }
@@ -517,6 +577,7 @@ function getAdditionalTopLevelDeclaratorNames(
       const tokenStart = index;
       while (/[$_\u200C\u200D\p{ID_Continue}]/u.test(source[index + 1] || '')) index++;
       const token = source.slice(tokenStart, index + 1);
+      afterOperand = !OPERATOR_KEYWORDS.has(token);
       if (depth === 0 && token === 'export') {
         let previous = tokenStart - 1;
         while (/\s/.test(source[previous] || '')) previous--;
@@ -533,21 +594,25 @@ function getAdditionalTopLevelDeclaratorNames(
     }
     if (/\d/.test(char)) {
       while (/[\w.]/.test(source[index + 1] || '')) index++;
+      afterOperand = true;
       continue;
     }
     if (char === '<') {
       const typeArgumentEnd = findLikelyTypeArgumentEnd(source, index, codePositions);
       if (typeArgumentEnd !== undefined) {
         index = typeArgumentEnd;
+        afterOperand = true;
         continue;
       }
     }
     if (char === '(' || char === '[' || char === '{') {
       depth++;
+      afterOperand = false;
       continue;
     }
     if (char === ')' || char === ']' || char === '}') {
       depth = Math.max(0, depth - 1);
+      afterOperand = true;
       continue;
     }
     if (depth === 0 && char === ',') {
@@ -559,13 +624,59 @@ function getAdditionalTopLevelDeclaratorNames(
       if (!binding || !isValidEsmExportName(binding[1])) return undefined;
       names.push(binding[1]);
       index = bindingStart + binding[1].length - 1;
+      afterOperand = true;
       continue;
     }
     if (depth === 0 && char === ';') return names;
+    // `a++⏎b` ends after the postfix operator; any other punctuator needs more.
+    afterOperand = (char === '+' || char === '-') && source[index - 1] === char;
   }
 
   return names;
 }
+
+// Words that need an operand after them, so a line break after one never ends
+// the statement.
+const OPERATOR_KEYWORDS = new Set([
+  'as',
+  'await',
+  'delete',
+  'in',
+  'instanceof',
+  'keyof',
+  'new',
+  'satisfies',
+  'typeof',
+  'void',
+  'yield',
+]);
+
+/**
+ * Whether automatic semicolon insertion certainly ends the statement at the line
+ * break at `index`, after an operand: the next line starts with a word that
+ * cannot continue an expression (`x = 2`, `foo()`), a number, or a prefix `++`
+ * or `--`. Anything else (`.x`, `(…)`, `[…]`, an operator, a template or other
+ * literal) may continue it, and the scan goes on as it would without this check:
+ * ending too early would drop a real export.
+ */
+function endsStatementAtLineBreak(
+  source: string,
+  index: number,
+  codePositions: Uint8Array
+): boolean {
+  let next = index + 1;
+  while (next < source.length && /\s/.test(source[next])) next++;
+  const char = source[next];
+  if (char === undefined || !codePositions[next]) return false;
+  if ((char === '+' || char === '-') && source[next + 1] === char) return true;
+  if (/\d/.test(char)) return true;
+  const word = source.slice(next).match(/^[$_\p{ID_Start}][$_\u200C\u200D\p{ID_Continue}]*/u)?.[0];
+  return word !== undefined && !CONTINUING_WORDS.has(word);
+}
+
+// Binary operators spelled as words: a line starting with one continues the
+// expression before it.
+const CONTINUING_WORDS = new Set(['as', 'in', 'instanceof', 'satisfies']);
 
 function hasUnsupportedBindingPattern(source: string, start: number): boolean {
   const opening = source[start];
@@ -604,7 +715,7 @@ function getNamedExportsViaRegex(
   const names = new Set<string>();
   const inspected = getSharedExportSource(source);
   source = inspected.source;
-  const codePositions = inspected.codePositions;
+  const { codePositions, topLevel } = inspected;
   const recognizedExportStarts = new Set<number>();
   visited = visited || new Set();
   if (filePath) visited.add(filePath);
@@ -617,7 +728,7 @@ function getNamedExportsViaRegex(
   );
   let match: RegExpExecArray | null;
   while ((match = declRegex.exec(source)) !== null) {
-    if (!codePositions[match.index]) continue;
+    if (!isKeywordAt(source, match.index, codePositions, topLevel)) continue;
     recognizedExportStarts.add(match.index);
     const name = match[1];
     if (isValidEsmExportName(name)) names.add(name);
@@ -628,7 +739,7 @@ function getNamedExportsViaRegex(
   // declarator can be represented by the live proxy.
   const exportedVariableDeclarationRegex = /export\s+(?:const|let|var)\s+/g;
   while ((match = exportedVariableDeclarationRegex.exec(source)) !== null) {
-    if (!codePositions[match.index]) continue;
+    if (!isKeywordAt(source, match.index, codePositions, topLevel)) continue;
     const additionalNames = getAdditionalTopLevelDeclaratorNames(
       source,
       exportedVariableDeclarationRegex.lastIndex,
@@ -661,7 +772,7 @@ function getNamedExportsViaRegex(
   const destructureRegex = /export\s+(?:const|let|var)\s+(\{[^}]*\}|\[[^\]]*\])\s*=/g;
   const bindingNameRegex = new RegExp(`^(${JS_IDENTIFIER_PATTERN})`, 'u');
   while ((match = destructureRegex.exec(source)) !== null) {
-    if (!codePositions[match.index]) continue;
+    if (!isKeywordAt(source, match.index, codePositions, topLevel)) continue;
     recognizedExportStarts.add(match.index);
     const inner = match[1].slice(1, -1);
     for (const part of inner.split(',')) {
@@ -684,7 +795,7 @@ function getNamedExportsViaRegex(
   );
   const exportSpecifierRegex = new RegExp(`(?:\\S+\\s+as\\s+)?(${JS_IDENTIFIER_PATTERN})$`, 'u');
   while ((match = listRegex.exec(source)) !== null) {
-    if (!codePositions[match.index]) continue;
+    if (!isKeywordAt(source, match.index, codePositions, topLevel)) continue;
     recognizedExportStarts.add(match.index);
     const specifiers = match[1].split(',');
     for (const specifier of specifiers) {
@@ -717,7 +828,7 @@ function getNamedExportsViaRegex(
     'gu'
   );
   while ((match = namespaceReExportRegex.exec(source)) !== null) {
-    if (!codePositions[match.index]) continue;
+    if (!isKeywordAt(source, match.index, codePositions, topLevel)) continue;
     recognizedExportStarts.add(match.index);
     if (isValidEsmExportName(match[1])) names.add(match[1]);
   }
@@ -729,7 +840,7 @@ function getNamedExportsViaRegex(
   if (filePath) {
     const starExportRegex = /export\s*\*\s*from\s*['"]([^'"]+)['"]/g;
     while ((match = starExportRegex.exec(source)) !== null) {
-      if (!codePositions[match.index]) continue;
+      if (!isKeywordAt(source, match.index, codePositions, topLevel)) continue;
       recognizedExportStarts.add(match.index);
       const specifier = match[1];
       const resolvedPath = resolveReExportModule(filePath, specifier, exportConditions);
@@ -775,7 +886,7 @@ function getNamedExportsViaRegex(
   // otherwise complete scan can still use the default-only live proxy.
   const noNamedExportRegex = /export(?:\s+default\b|\s*\{\s*\}|\s+(?:type|interface|declare)\b)/g;
   while ((match = noNamedExportRegex.exec(source)) !== null) {
-    if (!codePositions[match.index]) continue;
+    if (!isKeywordAt(source, match.index, codePositions, topLevel)) continue;
     recognizedExportStarts.add(match.index);
   }
 
@@ -784,7 +895,7 @@ function getNamedExportsViaRegex(
   // default-only would mix a cache-backed default with local named exports.
   const exportKeywordRegex = /\bexport\b/g;
   while ((match = exportKeywordRegex.exec(source)) !== null) {
-    if (!codePositions[match.index]) continue;
+    if (!codePositions[match.index] || !topLevel[match.index]) continue;
     if (recognizedExportStarts.has(match.index)) continue;
 
     // A member named `export` is not an export declaration.
