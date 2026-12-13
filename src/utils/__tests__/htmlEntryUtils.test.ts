@@ -283,6 +283,37 @@ describe('getScannableModuleSource', () => {
 });
 
 describe('rewriteEntryScripts', () => {
+  it.each([
+    [
+      'a classic script with a data-type attribute',
+      '<script data-type="module" src="/a.js"></script>',
+      [],
+    ],
+    [
+      'a module script with data-src before src',
+      '<script type="module" data-src="/lazy.js" src="/a.js"></script>',
+      ['/a.js'],
+    ],
+    ['unquoted attributes', '<script type=module src=/a.js?v=1></script>', ['/a.js?v=1']],
+    ['spaces around =', '<script type = "module" src = "/a.js"></script>', ['/a.js']],
+    ['a commented-out script', '<!-- <script type="module" src="/old.js"></script> -->', []],
+  ])('proxies the right src for %s', (_name, html, expected) => {
+    const proxied: string[] = [];
+    const result = rewriteEntryScripts(html, (src) => {
+      proxied.push(src);
+      return `/proxy?entry=${encodeURIComponent(src)}`;
+    });
+    expect(proxied).toEqual(expected);
+    if (expected.length === 0) expect(result).toBe(html);
+  });
+
+  it('keeps the other attributes when it rewrites src', () => {
+    const html = '<script type="module" data-src="/lazy.js" src="/a.js" defer></script>';
+    expect(rewriteEntryScripts(html, () => '/proxy.js')).toBe(
+      '<script type="module" data-src="/lazy.js" src="/proxy.js" defer></script>'
+    );
+  });
+
   it('rewrites a module script tag to a proxy src', () => {
     const html = '<html><body><script type="module" src="/src/main.js"></script></body></html>';
     const result = rewriteEntryScripts(html, (src) => `/proxy?entry=${encodeURIComponent(src)}`);
