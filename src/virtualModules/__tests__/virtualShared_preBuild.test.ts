@@ -2821,6 +2821,60 @@ describe('writeLoadShareModule', () => {
     expectLiveSingletonProxy(generatedCode, pkg, ['Banner', 'value']);
   });
 
+  it.each([
+    ['text with a comma', 'export const a = <h1>Hello, world</h1>', ['a']],
+    [
+      'multiline text',
+      'export const a = <p>\n  one (two, three\n  four], five\n</p>, b = 1',
+      ['a', 'b'],
+    ],
+    ['a fragment', 'export const a = <>x, y\n</>, b = 1', ['a', 'b']],
+    [
+      'nested elements',
+      'export const a = <p>x, {c ? <i>y, z\n</i> : 1} w, v\n</p>, b = 1',
+      ['a', 'b'],
+    ],
+    ['a returned element', 'export const a = () => { return <p>x), y\n</p> }, b = 1', ['a', 'b']],
+    ['a comparison', 'export const a = x < y, b = <p>z, w\n</p>', ['a', 'b']],
+    ['type parameters', 'export const a = <T,>(p: T) => <p>x, y</p>', ['a']],
+    [
+      'constrained type parameters',
+      'export const a = <const T extends X>(p: T) => <p>x, y</p>',
+      ['a'],
+    ],
+    ['type arguments', 'export const a = <Foo<A, B> c="1">x, y\n</Foo>, b = 1', ['a', 'b']],
+    ['a later statement', 'export let a = 1\nx = 2, y = 3\nfoo(<p />)', ['a']],
+  ])('keeps JSX out of the exported declarators (%s)', (_case, source, names) => {
+    expect(scanSharedExports('/repo/packages/semicolonless-jsx.jsx', source)).toEqual(names);
+  });
+
+  it.each([
+    ['a tag hidden by a URL', 'export const a = <a>http://x.com</a>, b = 1'],
+    ['a tag hidden by a backtick', 'export const a = <p>x ` y</p>, b = 1'],
+    ['a tag hidden by quotes', "export const a = <p>'<b>q', r\n</b></p>"],
+    ['an element as an attribute value', 'export const a = <A b=<i>q, r\n</i>>x</A>'],
+  ])('does not treat declarators it cannot follow as complete (%s)', (_case, source) => {
+    expect(scanSharedExports('/repo/packages/semicolonless-jsx.jsx', source)).toBeUndefined();
+  });
+
+  it('does not export a type argument it cannot tell from a declarator', () => {
+    const names = scanSharedExports(
+      '/repo/packages/generic-and-multi.ts',
+      'export const a = new Map<A, B> instanceof Map;'
+    );
+    // Either the exact names or unknown coverage, never the phantom `B`.
+    expect(names ?? ['a']).toEqual(['a']);
+  });
+
+  it('does not read type parameters in a .ts file as a JSX tag', () => {
+    expect(
+      scanSharedExports(
+        '/repo/packages/generic-and-multi.ts',
+        'export const a = <T>(value: T) => `<p>${value}</p>`, b = 1'
+      )
+    ).toEqual(['a', 'b']);
+  });
+
   it('does not treat string-named export lists as complete', () => {
     const pkg = 'mock-package-with-reserved';
     const mockShareItem: ShareItem = {
