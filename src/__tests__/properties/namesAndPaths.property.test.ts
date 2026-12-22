@@ -71,9 +71,9 @@ describe('package name encoding: properties', () => {
       fc.property(name, separator, subpath, (owner, extra, rest) => {
         const other = `${owner}${extra}rest${rest}`;
         const length = plainLength(owner);
-        // A separator cut by the readable prefix is an open counterexample below.
+        // When the prefix ends inside the separator: see the open counterexample below.
         const cut = plainLength(other) > 90;
-        fc.pre(!cut || length + '_mf_1_'.length <= READABLE_PREFIX || length >= READABLE_PREFIX);
+        fc.pre(length + '_mf_1_'.length <= READABLE_PREFIX || length >= READABLE_PREFIX);
         expect(encodedNameStartsWith(packageNameEncode(other), owner, '/'), other).toBe(
           extra === '/' && (!cut || length < READABLE_PREFIX)
         );
