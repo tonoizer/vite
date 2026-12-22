@@ -209,14 +209,14 @@ function isMemberName(source: string, index: number, codePositions: Uint8Array):
 const ENDS_IN_NAME_PART = new RegExp(`(?:#|${JS_IDENTIFIER_CONTINUE})$`, 'u');
 
 /**
- * True when the word a scanner regex matched at `index` is a top-level `export`
- * token: code outside every block, not the tail of a longer name (`reexport`,
+ * True when the keyword a scanner regex matched at `index` is real top-level
+ * syntax: code outside every block, not the tail of a longer name (`reexport`,
  * `$export`, `μexport`, `#export`, the same rule as `exportKeywordRegex`), and
  * not a member name (`obj.export`). Semicolon-less code can put a declaration
  * right after either one (`x = obj.export⏎const a = 1`), which would otherwise
  * read as an export.
  */
-function isExportTokenAt(
+function isTopLevelKeywordAt(
   source: string,
   index: number,
   codePositions: Uint8Array,
@@ -246,14 +246,16 @@ function isStatementStart(source: string, index: number): boolean {
   return true;
 }
 
-/** True when the keyword a scanner regex matched at `index` starts an export declaration. */
+/** True when the `export` a scanner regex matched at `index` starts an export declaration. */
 function isKeywordAt(
   source: string,
   index: number,
   codePositions: Uint8Array,
   topLevel: Uint8Array
 ): boolean {
-  return isExportTokenAt(source, index, codePositions, topLevel) && isStatementStart(source, index);
+  return (
+    isTopLevelKeywordAt(source, index, codePositions, topLevel) && isStatementStart(source, index)
+  );
 }
 
 /** Unsupported export syntax only matters at module scope. */
@@ -396,9 +398,13 @@ function getMutableExportsFromFile(
       'gu'
     );
     while ((match = declarationRegex.exec(source)) !== null) {
-      if (!isKeywordAt(source, match.index, codePositions, topLevel)) continue;
+      if (!isTopLevelKeywordAt(source, match.index, codePositions, topLevel)) continue;
+      if (match[0].startsWith('export')) {
+        if (!isStatementStart(source, match.index)) continue;
+        mutableExports.add(match[1]);
+      }
+      // A plain declaration may follow `(` or `)`: `for (var i…)`, `if (a) var b…`.
       mutableBindings.add(match[1]);
-      if (match[0].trimStart().startsWith('export')) mutableExports.add(match[1]);
     }
 
     const listRegex = /export\s*\{([^}]+)\}(?:\s*from\s*['"]([^'"]+)['"])?/g;
@@ -576,17 +582,19 @@ function getAdditionalTopLevelDeclaratorNames(
   // Whether the last token ended an operand, after which a line break ends the
   // statement unless the next line continues the expression (ASI).
   let afterOperand = false;
-  // The bracket depth each open JSX element started at. At that depth the scan
-  // is in the element's text, where only tags and `{…}` containers are syntax.
-  const jsxElements: number[] = [];
+  // The open JSX elements and the bracket depth each started at. At that depth
+  // the scan is in the element's text, where only tags and `{…}` are syntax.
+  const jsxElements: { name: string; depth: number }[] = [];
 
   for (let index = start; index < source.length; index++) {
     const char = source[index];
-    const inJsxText = jsxElements.length > 0 && depth === jsxElements[jsxElements.length - 1];
+    const inJsxText = depth === jsxElements.at(-1)?.depth;
     // Strings, templates (with their interpolations) and regex literals are
     // masked by the shared code map, and comments are blanked, so commas,
     // braces and `export` inside them never reach the declarator scan.
     if (!codePositions[index]) {
+      // JSX text has no literals, so a quote pair or regex in it may hide a tag.
+      if (inJsxText && (char === '<' || char === '{')) return undefined;
       if (!/\s/.test(char)) afterOperand = true;
       continue;
     }
@@ -608,25 +616,22 @@ function getAdditionalTopLevelDeclaratorNames(
     if (char === '<' && source[index + 1] === '/') {
       const jsxClosingTag = source
         .slice(index)
-        .match(/^<\/\s*(?:[$_\p{ID_Start}][$_\u200C\u200D\p{ID_Continue}.:-]*\s*)?>/u);
+        .match(/^<\/\s*([$_\p{ID_Start}][$_\u200C\u200D\p{ID_Continue}.:-]*)?\s*>/u);
       if (jsxClosingTag) {
+        // Tags that do not pair up mean an opening tag was missed or misread.
+        const element = inJsxText ? jsxElements.pop() : undefined;
+        if (element?.name !== (jsxClosingTag[1] ?? '')) return undefined;
         index += jsxClosingTag[0].length - 1;
         afterOperand = true;
-        // Text cannot change the bracket depth, whatever characters it held.
-        if (jsxElements.length > 0) depth = jsxElements.pop()!;
         continue;
       }
     }
-    if (
-      char === '<' &&
-      mayContainJsx &&
-      (inJsxText || !afterOperand || followsJsxPrefixWord(source, index))
-    ) {
-      const jsxOpeningTag = findJsxOpeningTagEnd(source, index, codePositions);
+    if (char === '<' && mayContainJsx && (inJsxText || !afterOperand)) {
+      const jsxOpeningTag = findJsxOpeningTag(source, index, codePositions);
       if (jsxOpeningTag) {
         index = jsxOpeningTag.end;
         afterOperand = jsxOpeningTag.selfClosing;
-        if (!jsxOpeningTag.selfClosing) jsxElements.push(depth);
+        if (!jsxOpeningTag.selfClosing) jsxElements.push({ name: jsxOpeningTag.name, depth });
         continue;
       }
     }
@@ -703,38 +708,43 @@ function getAdditionalTopLevelDeclaratorNames(
   return jsxElements.length > 0 ? undefined : names;
 }
 
-// Statement keywords an expression, and so a JSX element, can directly follow.
-const JSX_PREFIX_WORDS =
-  /(?:^|[^$_\u200C\u200D\p{ID_Continue}.])(?:return|case|do|else|throw)\s*$/u;
-
-function followsJsxPrefixWord(source: string, index: number): boolean {
-  return JSX_PREFIX_WORDS.test(source.slice(Math.max(0, index - 16), index));
-}
-
 /**
- * The end of the JSX opening tag at `start` (`<div a="…" b={…}>`, `<>`, `<br />`),
- * or `undefined` when the `<` does not open one. Type parameters with a
- * constraint (`<T extends object>(value: T) => …`) are not a tag.
+ * The JSX opening tag at `start` (`<div a="…" b={…}>`, `<List<Item, Key>>`, `<>`,
+ * `<br />`), or `undefined` when the `<` does not open one. Type parameters with
+ * a constraint or a comma (`<T extends object>(…) => …`, `<T,>(…) => …`) are not
+ * a tag.
  */
-function findJsxOpeningTagEnd(
+function findJsxOpeningTag(
   source: string,
   start: number,
   codePositions: Uint8Array
-): { end: number; selfClosing: boolean } | undefined {
-  if (!/[>$_\p{ID_Start}]/u.test(source[start + 1] || '')) return undefined;
+): { name: string; end: number; selfClosing: boolean } | undefined {
+  const [opening, name] = source
+    .slice(start)
+    .match(/^<\s*((?:[$_\p{ID_Start}][$_\u200C\u200D\p{ID_Continue}.:-]*)?)/u)!;
+  const nameEnd = start + opening.length;
+  if (!name && source[nameEnd] !== '>') return undefined;
+  if (/^<\s*(?:const\s+)?[^\s>]+\s+extends\s/.test(source.slice(start))) return undefined;
+
   let braceDepth = 0;
-  for (let index = start + 1; index < source.length; index++) {
+  let typeArgumentDepth = 0;
+  for (let index = nameEnd; index < source.length; index++) {
     if (!codePositions[index]) continue;
     const char = source[index];
     if (char === '{') braceDepth++;
     else if (char === '}') braceDepth--;
     if (braceDepth < 0) return undefined;
     if (braceDepth > 0) continue;
-    // None of these can appear in a tag outside an attribute value: `<T,>(…) => …`.
-    if (char === '<' || char === ';' || char === ',') return undefined;
-    if (char !== '>') continue;
-    if (/^<[^\s>]+\s+extends\s/.test(source.slice(start, index))) return undefined;
-    return { end: index, selfClosing: source[index - 1] === '/' };
+    if (char === '<' && (index === nameEnd || typeArgumentDepth > 0)) {
+      typeArgumentDepth++;
+    } else if (typeArgumentDepth > 0) {
+      if (char === '>' && source[index - 1] !== '=') typeArgumentDepth--;
+    } else if (/[<;,()]/.test(char)) {
+      // None of these can appear in a tag outside an attribute value.
+      return undefined;
+    } else if (char === '>') {
+      return { name, end: index, selfClosing: source[index - 1] === '/' };
+    }
   }
   return undefined;
 }
@@ -751,12 +761,16 @@ function canFollowBindingName(source: string, index: number): boolean {
   return char === '=' && source[index + 1] !== '=' && source[index + 1] !== '>';
 }
 
-// These keywords require more tokens, even across a line break.
+// These keywords are not operands: what follows them starts or continues an
+// expression, even across a line break.
 const OPERATOR_KEYWORDS = new Set([
   'as',
   'await',
+  'case',
   'class',
   'delete',
+  'do',
+  'else',
   'extends',
   'function',
   'implements',
@@ -765,7 +779,9 @@ const OPERATOR_KEYWORDS = new Set([
   'keyof',
   'new',
   'readonly',
+  'return',
   'satisfies',
+  'throw',
   'typeof',
   'unique',
   'void',
@@ -843,8 +859,10 @@ export function getNamedExportsViaRegex(
 ): string[] {
   const names = new Set<string>();
   // Only a source with a closing or self-closing tag can contain JSX, whose
-  // text the declarator scan must not read as JavaScript tokens.
-  const mayContainJsx = source.includes('</') || source.includes('/>');
+  // text the declarator scan must not read as JavaScript tokens. A `.ts` file
+  // never does: its `<T>(value: T) => …` is always a type parameter list.
+  const mayContainJsx =
+    !/\.[cm]?ts$/.test(filePath || '') && (source.includes('</') || source.includes('/>'));
   const inspected = getSharedExportSource(source);
   source = inspected.source;
   const { codePositions, topLevel } = inspected;
@@ -1026,7 +1044,7 @@ export function getNamedExportsViaRegex(
     if (recognizedExportStarts.has(match.index)) continue;
     // A member named `export` is not an export declaration. An `export` that
     // does not start a statement was skipped above and is unknown syntax here.
-    if (!isExportTokenAt(source, match.index, codePositions, topLevel)) continue;
+    if (!isTopLevelKeywordAt(source, match.index, codePositions, topLevel)) continue;
 
     let nextCodeIndex = match.index + match[0].length;
     while (
