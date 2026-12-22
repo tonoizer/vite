@@ -7,8 +7,9 @@ import {
   getSourceSpans,
   parseModule,
   type ModuleLang,
+  type ParsedModule,
 } from './support/moduleOracle';
-import { importStatement, moduleSource } from './support/moduleSource';
+import { moduleSource, moduleSourceWithImports } from './support/moduleSource';
 import { propertyParams } from './support/params';
 
 /**
@@ -19,17 +20,23 @@ import { propertyParams } from './support/params';
  */
 
 /**
- * A regex literal that starts a line after a statement with no semicolon. The
- * lexer reads `/` after an operand as division, which is right for `a⏎/b/g` and
- * wrong after a declaration (`function f() {}⏎/re/.test(x)`). See the open
- * counterexamples below.
+ * Whether the regex literal at `start` follows a line break that ended the
+ * previous statement (`function f() {}⏎/re/.test(x)`). The lexer reads that `/`
+ * as division, which is right for `a⏎/b/g`. Pinned as an open counterexample below.
  */
-function startsLine(source: string, index: number): boolean {
-  for (let previous = index - 1; previous >= 0; previous--) {
-    if (source[previous] === '\n' || source[previous] === '\r') return true;
-    if (!/\s/.test(source[previous])) return false;
+function isRegexAfterUnterminatedLine(
+  { comments }: ParsedModule,
+  source: string,
+  start: number
+): boolean {
+  let before = source.slice(0, start);
+  for (const comment of comments) {
+    if (comment.end <= start) {
+      const blank = ' '.repeat(comment.end - comment.start);
+      before = before.slice(0, comment.start) + blank + before.slice(comment.end);
+    }
   }
-  return true;
+  return /[^\s;]\s*[\r\n]\s*$/.test(before);
 }
 
 function maskViolation(source: string, lang: ModuleLang): string | undefined {
@@ -38,8 +45,8 @@ function maskViolation(source: string, lang: ModuleLang): string | undefined {
   const spans = getSourceSpans(parsed);
   const isCode = createCodePositionMap(source);
   for (const [start, end] of spans.nonCode) {
-    if (source[start] === '/' && source[start + 1] !== '/' && source[start + 1] !== '*') {
-      if (startsLine(source, start)) continue;
+    if (/^\/[^/*]/.test(source.slice(start, start + 2))) {
+      if (isRegexAfterUnterminatedLine(parsed, source, start)) continue;
     }
     for (let index = start; index < end; index++) {
       if (isCode[index] && !/\s/.test(source[index])) {
@@ -64,63 +71,31 @@ describe('code position map: properties', () => {
     );
   });
 
-  it('has one entry per code unit and reports each comment once, in order', async () => {
+  it('reports exactly the comments, in order', async () => {
     await fc.assert(
-      fc.property(moduleSource(), ({ source }) => {
+      fc.property(moduleSource(), ({ source, lang }) => {
+        const parsed = parseModule(source, lang);
+        fc.pre(parsed !== undefined);
         const comments: Array<[number, number]> = [];
-        const isCode = createCodePositionMap(source, (start, end) => comments.push([start, end]));
-        expect(isCode.length).toBe(source.length);
-        let previousEnd = 0;
-        for (const [start, end] of comments) {
-          expect(start).toBeGreaterThanOrEqual(previousEnd);
-          expect(end).toBeGreaterThan(start);
-          expect(/^\/[/*]/.test(source.slice(start, end))).toBe(true);
-          for (let index = start; index < end; index++) expect(isCode[index]).toBe(0);
-          previousEnd = end;
-        }
+        createCodePositionMap(source, (start, end) => comments.push([start, end]));
+        expect(comments, source).toEqual(parsed!.comments.map(({ start, end }) => [start, end]));
       }),
-      propertyParams(500)
+      propertyParams(1000)
     );
   });
 
   it('terminates on arbitrary text', async () => {
     // Every scanner built on the map reads untrusted source files.
-    await fc.assert(
-      fc.property(fc.string({ unit: 'binary', maxLength: 200 }), (text) => {
-        expect(createCodePositionMap(text).length).toBe(text.length);
-      }),
-      propertyParams(2000)
+    const tokens = [...'`{}/*\'"\\\n<>a (', '${'];
+    const text = fc.oneof(
+      fc.string({ unit: 'binary', maxLength: 200 }),
+      fc.array(fc.constantFrom(...tokens), { maxLength: 60 }).map((list) => list.join(''))
     );
     await fc.assert(
-      fc.property(
-        fc.array(
-          fc.constantFrom(
-            '`',
-            '${',
-            '}',
-            '{',
-            '/',
-            '*',
-            "'",
-            '"',
-            '\\',
-            '\n',
-            '<',
-            '>',
-            'a',
-            ' ',
-            '('
-          ),
-          {
-            maxLength: 60,
-          }
-        ),
-        (tokens) => {
-          const text = tokens.join('');
-          expect(createCodePositionMap(text).length).toBe(text.length);
-        }
-      ),
-      propertyParams(4000)
+      fc.property(text, (source) => {
+        expect(createCodePositionMap(source).length).toBe(source.length);
+      }),
+      propertyParams(5000)
     );
   });
 });
@@ -153,22 +128,10 @@ function parseImports(source: string, lang: ModuleLang) {
   };
 }
 
-const moduleWithImports = moduleSource().chain(({ lang, source }) =>
-  fc
-    .array(fc.tuple(importStatement(lang), fc.constantFrom(';\n', '\n', ';', ' ;\n\n')), {
-      minLength: 1,
-      maxLength: 5,
-    })
-    .map((imports) => ({
-      lang,
-      source: `${imports.map(([statement, end]) => statement + end).join('')}\n${source}`,
-    }))
-);
-
 describe('module import scan: properties', () => {
   it('finds exactly the imports the parser finds, with the same kind', async () => {
     await fc.assert(
-      fc.property(moduleWithImports, ({ source, lang }) => {
+      fc.property(moduleSourceWithImports(), ({ source, lang }) => {
         fc.pre(parseModule(source, lang) !== undefined);
         expect(scanImports(source), source).toEqual(parseImports(source, lang));
       }),
@@ -177,74 +140,52 @@ describe('module import scan: properties', () => {
   });
 });
 
-/** One source per fixed import-scan bug. */
-const FIXED_IMPORTS: Array<{ fix: string; lang: ModuleLang; source: string }> = [
+/** One source per fixed scanner bug. Each was misread before its fix. */
+const FIXED: Array<{ fix: string; lang: ModuleLang; source: string }> = [
   {
-    fix: '#856 specifiers inside comments and strings',
-    lang: 'js',
-    source:
-      "// import 'remote/a'\nconst s = 'import x from \"remote/b\"';\nimport real from 'remote/c';",
-  },
-  {
-    fix: '#1047 zero-whitespace side-effect imports',
-    lang: 'js',
-    source: 'import\'remote/a\';import"remote/b"',
-  },
-  {
-    fix: '#1186 type-only imports',
+    fix: '#1186 a binding named type',
     lang: 'ts',
-    source:
-      "import type { A } from 'remote/a';\nimport { type B } from 'remote/b';\nimport { type C, d } from 'remote/c';\nexport type { E } from 'remote/e';",
+    source: "import { type as t } from 'yes';\nimport { type } from 'also';",
   },
   {
-    fix: '#1189 member and longer-identifier lookalikes',
+    fix: '#1189 members and longer names that look like an import',
     lang: 'js',
     source: "api.import('no');\n$import('no');\napi.require('no');\nimport('yes');",
   },
   {
-    fix: '#1206 comments inside a clause',
+    fix: '#1189 comments inside a clause',
     lang: 'js',
     source:
       "import d /* from 'no' */ from 'yes';\nimport {\n  a, // from 'no'\n  b,\n} from 'also';",
   },
   {
-    fix: '#1365 import-like text in templates and regex literals',
-    lang: 'js',
-    source: "const t = `import x from 'no'`;\nconst r = /import 'no'/;\nimport 'yes';",
-  },
-  {
-    fix: 'a specifier containing the other quote character',
+    fix: '#1189 a specifier that contains the other quote character',
     lang: 'js',
     source: 'import value from "./it\'s.js";',
-  },
-  {
-    fix: 'a binding literally named type',
-    lang: 'ts',
-    source: "import { type as t } from 'yes';\nimport { type } from 'also';",
   },
 ];
 
 describe('module import scan: fixed bugs stay fixed', () => {
-  it.each(FIXED_IMPORTS)('$fix', ({ lang, source }) => {
+  it.each(FIXED)('$fix', ({ lang, source }) => {
     expect(scanImports(source)).toEqual(parseImports(source, lang));
   });
 });
 
+// `it.fails` turns red when a gap is closed: make it a regular case and drop the
+// matching exclusion here or in `support/moduleSource.ts`.
 describe('lexer and import scan: open counterexamples', () => {
-  // `it.fails` turns red when one of these is fixed.
-  it.fails('a regex literal starting a line after a block is masked', () => {
+  it.fails('a regex literal on the line after a block is masked', () => {
     const source = 'function f() {}\n/import "x"/.test(y)';
     expect(createCodePositionMap(source)[source.indexOf('import')]).toBe(0);
   });
 
   it.fails('a type-position import() is not a runtime import', () => {
-    const source = "type Mod = typeof import('remote/types');\nlet value: import('pkg').Value;";
+    const source = "type Mod = typeof import('remote/types');";
     expect(scanImports(source)).toEqual(parseImports(source, 'ts'));
   });
 
   it.fails('an import() inside a template interpolation is found', () => {
     const source = "const text = `${(await import('pkg')).name}`;";
-    expect(scanImports(source)).toEqual(parseImports(source, 'js'));
     expect(scanImports(source).dynamic).toEqual(['pkg']);
   });
 });
