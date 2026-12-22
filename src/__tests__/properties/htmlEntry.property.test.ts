@@ -52,9 +52,6 @@ function entryScripts(root: P5Node, rewrite?: (src: string) => string): string[]
   return sources;
 }
 
-let nextScript = 0;
-const src = () => `/s${nextScript++}.js`;
-
 /** Markup pieces; `@S@` becomes a unique script URL. */
 const PIECES = [
   // Entry scripts in every attribute spelling.
@@ -74,6 +71,7 @@ const PIECES = [
   '<script type="module" src="@S@"><!-- <script type="module" src="/escaped.js"></script> --></script>',
   '<script type="module"src="@S@"></script>',
   '<script/type="module"/src="@S@"></script>',
+  '<script type = "module" src = "@S@"></script>',
   // Scripts that must be left alone.
   '<script type="module" src="@S@" vite-ignore></script>',
   '<script type="module" src="/@vite/client"></script>',
@@ -97,6 +95,7 @@ const PIECES = [
   '<template><script type="module" src="@S@"></script></template>',
   '<template><template></template><script type="module" src="@S@"></script></template>',
   '<script>const s = "<script type=\\"module\\" src=\\"@S@\\">";</script>',
+  '<script><!-- <script></script><script type="module" src="@S@"></script> --></script>',
   '<script><!-- <script> --> </script><script type="module" src="@S@"></script>',
   '<div title="<script type=module src=@S@>">',
   "<div title='<script type=module src=@S@>'>",
@@ -142,6 +141,7 @@ const UNTERMINATED = [
   '',
   '<script type="module" src="@S@"',
   '<script type="module" src="@S@',
+  '<script type="module" src="@S@" a="></script>',
   '<!-- <script type="module" src="@S@"></script>',
   '<div a="',
   '<textarea><script type="module" src="@S@"></script>',
@@ -149,14 +149,27 @@ const UNTERMINATED = [
   '<plaintext><script type="module" src="@S@"></script>',
 ];
 
+/** Fragments that rarely form whole tags. */
+const SOUP = [
+  ' ',
+  '\n',
+  '<div title=',
+  '<script type=module src=/s.js>',
+  '<script type="module" src="/s.js"',
+  ...`< > / ! - = a & " ' <!-- --> <![CDATA[ ]]> <script </script <svg </svg>`.split(' '),
+  ...'<template> </template> <title> </title> <p>'.split(' '),
+];
+
+const SRC_ATTRIBUTE = /src\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/iy;
+
 const document = fc
   .tuple(
     fc.array(fc.constantFrom(...PIECES), { minLength: 1, maxLength: 10 }),
     fc.constantFrom(...UNTERMINATED)
   )
   .map(([pieces, ending]) => {
-    nextScript = 0;
-    return (pieces.join('') + ending).replace(/@S@/g, src);
+    let script = 0;
+    return (pieces.join('') + ending).replace(/@S@/g, () => `/s${script++}.js`);
   });
 
 describe('entry script rewriting: properties', () => {
@@ -179,70 +192,72 @@ describe('entry script rewriting: properties', () => {
     );
   });
 
-  it('leaves a document unchanged when no script is rewritten', async () => {
+  it('keeps every byte outside the rewritten attributes, whatever the text', async () => {
+    const soup = fc
+      .array(fc.constantFrom(...SOUP), { maxLength: 30 })
+      .map((tokens) => tokens.join(''));
     await fc.assert(
-      fc.property(document, (html) => {
-        let calls = 0;
-        const rewritten = rewriteEntryScripts(html, (entrySrc) => {
-          calls++;
-          return entrySrc;
-        });
-        if (calls === 0) expect(rewritten).toBe(html);
-        expect(rewritten.length).toBeGreaterThanOrEqual(0);
+      fc.property(fc.oneof(document, soup), (html) => {
+        const rewritten = rewriteEntryScripts(html, () => '@@');
+        const [first, ...rest] = rewritten.split('src="@@"');
+        expect(html.startsWith(first)).toBe(true);
+        let position = first.length;
+        for (const text of rest) {
+          SRC_ATTRIBUTE.lastIndex = position;
+          expect(SRC_ATTRIBUTE.test(html), html).toBe(true);
+          position = SRC_ATTRIBUTE.lastIndex;
+          expect(html.startsWith(text, position), html).toBe(true);
+          position += text.length;
+        }
+        expect(position).toBe(html.length);
       }),
-      propertyParams(1000)
+      propertyParams(4000)
     );
   });
 
-  it('terminates on arbitrary markup-like text', async () => {
-    const soup = fc
-      .array(
-        fc.constantFrom(
-          '<',
-          '>',
-          '/',
-          '!',
-          '-',
-          '"',
-          "'",
-          '=',
-          ' ',
-          'script',
-          'svg',
-          'template',
-          'a',
-          '&',
-          ';',
-          '[',
-          ']',
-          '\n'
-        ),
-        { maxLength: 80 }
-      )
-      .map((tokens) => tokens.join(''));
-    await fc.assert(
-      fc.property(soup, (html) => {
-        expect(typeof rewriteEntryScripts(html, (entrySrc) => entrySrc)).toBe('string');
-      }),
-      propertyParams(5000)
-    );
+  // In both, the parser keeps the integration point open, so the script runs.
+  it.fails.each([
+    ['</title> of a nested HTML title', '<svg><title><title></title>'],
+    ['</foreignObject> ignored inside an open <div>', '<svg><foreignObject><div></foreignObject>'],
+  ])('open: misses a script after a %s', (_, before) => {
+    const html = `${before}<script type="module" src="/s.js"></script>`;
+    const expected = entryScripts(parse(html) as unknown as P5Node);
+    const seen: string[] = [];
+    rewriteEntryScripts(html, (entrySrc) => {
+      seen.push(entrySrc);
+      return entrySrc;
+    });
+    expect(seen).toEqual(expected);
   });
 });
 
 describe('entry script injection: properties', () => {
   const INIT = '/__mf__virtual/hostInit.js';
+  const ADDED = `<script type="module" src="${INIT}"></script>`;
 
-  it('adds exactly one script and keeps every original byte', async () => {
-    await fc.assert(
-      fc.property(document, (html) => {
-        const injected = injectEntryScript(html, INIT);
-        const added = `<script type="module" src="${INIT}"></script>`;
-        if (injected === html) return;
-        const at = injected.indexOf(added);
-        expect(at).toBeGreaterThanOrEqual(0);
-        expect(injected.slice(0, at) + injected.slice(at + added.length)).toBe(html);
-      }),
-      propertyParams(1000)
+  it('makes the init script the first entry script of a document with a head tag', async () => {
+    const beforeHead = fc.constantFrom(
+      '',
+      '<!doctype html>',
+      '<!DOCTYPE html>\n<html lang="en">\n',
+      '<!-- header --><html>'
     );
+    const head = fc.constantFrom('<head>', '<HEAD>', '<head\n  lang="en">', "<head data-a='\"'>");
+    await fc.assert(
+      fc.property(beforeHead, head, document, (before, headTag, rest) => {
+        const injected = injectEntryScript(before + headTag + rest, INIT);
+        expect(injected).toBe(before + headTag + ADDED + rest);
+        expect(entryScripts(parse(injected) as unknown as P5Node)[0]).toBe(INIT);
+      }),
+      propertyParams(500)
+    );
+  });
+
+  it.fails.each([
+    ['inside a comment that mentions `<head>`', '<!-- <head> --><html><head></head></html>'],
+    ['inside an attribute value containing `>`', '<head data-a="a>b"></head>'],
+  ])('open: the init script is injected %s, where it never runs', (_, html) => {
+    const injected = parse(injectEntryScript(html, INIT)) as unknown as P5Node;
+    expect(entryScripts(injected)).toEqual([INIT]);
   });
 });
