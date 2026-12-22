@@ -140,7 +140,7 @@ export function invalidateSharedExportInspectionCache(filePath: string): void {
   }
 }
 
-type NamedExportScanState = {
+export type NamedExportScanState = {
   complete: boolean;
 };
 
@@ -313,7 +313,8 @@ function hasEsmModuleSyntax(source: string, codePositions: Uint8Array): boolean 
   return false;
 }
 
-function hasCommonJsExports(source: string): boolean {
+/** Exported for the property tests in `src/__tests__/properties`. */
+export function hasCommonJsExports(source: string): boolean {
   const codePositions = createCodePositionMap(source);
   // An ESM entry stays ESM even when bundled helpers bind `module`/`exports`
   // as parameters or locals. Those identifiers do not make the file CommonJS.
@@ -832,7 +833,8 @@ function hasUnsupportedBindingPattern(source: string, start: number): boolean {
   return true;
 }
 
-function getNamedExportsViaRegex(
+/** Exported for the property tests in `src/__tests__/properties`. */
+export function getNamedExportsViaRegex(
   source: string,
   filePath?: string,
   visited?: Set<string>,
