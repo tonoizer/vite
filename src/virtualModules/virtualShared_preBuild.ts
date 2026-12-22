@@ -209,14 +209,14 @@ function isMemberName(source: string, index: number, codePositions: Uint8Array):
 const ENDS_IN_NAME_PART = new RegExp(`(?:#|${JS_IDENTIFIER_CONTINUE})$`, 'u');
 
 /**
- * True when the keyword a scanner regex matched at `index` is real top-level
- * syntax: code outside every block, not the tail of a longer name (`reexport`,
+ * True when the word a scanner regex matched at `index` is a top-level `export`
+ * token: code outside every block, not the tail of a longer name (`reexport`,
  * `$export`, `μexport`, `#export`, the same rule as `exportKeywordRegex`), and
  * not a member name (`obj.export`). Semicolon-less code can put a declaration
  * right after either one (`x = obj.export⏎const a = 1`), which would otherwise
  * read as an export.
  */
-function isKeywordAt(
+function isExportTokenAt(
   source: string,
   index: number,
   codePositions: Uint8Array,
@@ -229,6 +229,31 @@ function isKeywordAt(
     !ENDS_IN_NAME_PART.test(source.slice(Math.max(0, index - 2), index)) &&
     !isMemberName(source, index, codePositions)
   );
+}
+
+/**
+ * Whether a statement can start at `index`: at the start of the source, after a
+ * `;` or `}`, or on a new line. An export declaration is a statement, so an
+ * `export` anywhere else is text the lexer failed to mask (a regex literal after
+ * a block, JSX text). Comments are already blanked in `source`.
+ */
+function isStatementStart(source: string, index: number): boolean {
+  for (let previous = index - 1; previous >= 0; previous--) {
+    const char = source[previous];
+    if (char === '\n' || char === '\r' || char === '\u2028' || char === '\u2029') return true;
+    if (!/\s/.test(char)) return char === ';' || char === '}';
+  }
+  return true;
+}
+
+/** True when the keyword a scanner regex matched at `index` starts an export declaration. */
+function isKeywordAt(
+  source: string,
+  index: number,
+  codePositions: Uint8Array,
+  topLevel: Uint8Array
+): boolean {
+  return isExportTokenAt(source, index, codePositions, topLevel) && isStatementStart(source, index);
 }
 
 /** Unsupported export syntax only matters at module scope. */
@@ -922,8 +947,9 @@ function getNamedExportsViaRegex(
   );
   while ((match = exportKeywordRegex.exec(source)) !== null) {
     if (recognizedExportStarts.has(match.index)) continue;
-    // A member named `export` is not an export declaration.
-    if (!isKeywordAt(source, match.index, codePositions, topLevel)) continue;
+    // A member named `export` is not an export declaration. An `export` that
+    // does not start a statement was skipped above and is unknown syntax here.
+    if (!isExportTokenAt(source, match.index, codePositions, topLevel)) continue;
 
     let nextCodeIndex = match.index + match[0].length;
     while (
