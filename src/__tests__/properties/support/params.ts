@@ -3,7 +3,7 @@ import type * as fc from 'fast-check';
 /**
  * Property runs are seeded so CI is reproducible. To explore new inputs:
  *
- *   FC_SEED=random FC_RUNS=20000 pnpm vitest run src/__tests__/properties
+ *   FC_SEED=random FC_RUNS=20000 pnpm vitest run src/__tests__/properties --testTimeout=0
  *
  * `FC_SEED` takes a number or `random`; `FC_RUNS` replaces every property's run count.
  */
