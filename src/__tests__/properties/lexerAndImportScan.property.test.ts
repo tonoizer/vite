@@ -1,5 +1,5 @@
 import * as fc from 'fast-check';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createCodePositionMap } from '../../utils/codePositionMap';
 import { findModuleImportDescriptors } from '../../utils/htmlEntryUtils';
 import {
@@ -11,6 +11,9 @@ import {
 } from './support/moduleOracle';
 import { moduleSource, moduleSourceWithImports } from './support/moduleSource';
 import { propertyParams } from './support/params';
+
+// Long `FC_RUNS` hunts and slow CI machines exceed the default timeout.
+vi.setConfig({ testTimeout: 300_000 });
 
 /**
  * `createCodePositionMap` is the lexer under every regex scanner in the plugin
