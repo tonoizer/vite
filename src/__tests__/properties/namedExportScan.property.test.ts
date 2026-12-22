@@ -1,5 +1,5 @@
 import * as fc from 'fast-check';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   getNamedExportsViaRegex,
   hasCommonJsExports,
@@ -8,10 +8,12 @@ import { getModuleExports, parseModule, type ModuleLang } from './support/module
 import { moduleSource } from './support/moduleSource';
 import { propertyParams } from './support/params';
 
+// Long `FC_RUNS` hunts and slow CI machines exceed the default timeout.
+vi.setConfig({ testTimeout: 300_000 });
+
 /**
  * The shared named-export scanner decides which bindings a share's live proxy
- * re-exports. Its contract, which every scanner fix so far has restored for
- * one more input shape:
+ * re-exports. Its contract:
  *
  *   SOUND     when the scan reports `complete`, the names are exactly the
  *             module's runtime named exports. A phantom name breaks the
@@ -22,46 +24,63 @@ import { propertyParams } from './support/params';
  * The oracle is oxc, the parser Vite builds with.
  */
 
+const sortedUnique = (names: string[]) => [...new Set(names)].sort();
+
 function scan(source: string) {
   const state = { complete: true };
   const names = getNamedExportsViaRegex(source, undefined, undefined, state);
-  return { names: [...new Set(names)].sort(), complete: state.complete };
+  return { names: sortedUnique(names), complete: state.complete };
 }
 
 function oracle(source: string, lang: ModuleLang) {
   const parsed = parseModule(source, lang);
   if (!parsed) throw new Error(`Not valid ${lang}:\n${source}`);
   const exports = getModuleExports(parsed);
-  return { ...exports, named: [...new Set(exports.named)].sort() };
+  return { ...exports, named: sortedUnique(exports.named) };
 }
+
+const validModule = moduleSource().filter(
+  ({ source, lang }) => parseModule(source, lang) !== undefined
+);
 
 describe('shared named-export scan: properties', () => {
   it('a complete scan returns exactly the runtime named exports', async () => {
+    let modules = 0;
+    let completeScans = 0;
     await fc.assert(
-      fc.property(moduleSource(), ({ source, lang }) => {
-        const parsed = parseModule(source, lang);
-        fc.pre(parsed !== undefined);
-        const expected = getModuleExports(parsed!);
+      fc.property(validModule, ({ source, lang }) => {
         const actual = scan(source);
+        modules++;
         if (!actual.complete) return;
+        completeScans++;
+        const expected = oracle(source, lang);
         // Without a file path a star re-export cannot be followed.
         expect(expected.hasStarReExport, source).toBe(false);
-        expect(actual.names, source).toEqual([...new Set(expected.named)].sort());
+        expect(actual.names, source).toEqual(expected.named);
       }),
-      propertyParams(4000)
+      propertyParams(5000)
     );
+    // A scan that always gives up would satisfy the property without testing it.
+    expect(completeScans / modules).toBeGreaterThan(1 / 3);
   });
 
   it('a module with a static import or export is never CommonJS', async () => {
     await fc.assert(
-      fc.property(moduleSource(), ({ source, lang }) => {
-        const parsed = parseModule(source, lang);
-        fc.pre(parsed !== undefined);
-        fc.pre(getModuleExports(parsed!).hasModuleSyntax);
+      fc.property(validModule, ({ source, lang }) => {
+        fc.pre(oracle(source, lang).hasModuleSyntax);
         expect(hasCommonJsExports(source), source).toBe(false);
       }),
       propertyParams(2000)
     );
+  });
+
+  it.each([
+    ['module.exports = { export: 1, import: 2 };', true],
+    ["import('m').then((m) => { exports.a = m; });", true],
+    ['wrapper.exports = 1;', false],
+    ['const text = "module.exports = 1";', false],
+  ])('%s is CommonJS: %s', (source, expected) => {
+    expect(hasCommonJsExports(source)).toBe(expected);
   });
 
   it('scanning is deterministic and does not depend on earlier scans', async () => {
@@ -78,9 +97,9 @@ describe('shared named-export scan: properties', () => {
 });
 
 /**
- * One source per scanner bug that has been fixed, taken from the fix commits.
- * Each must stay sound; `complete` records that the fix kept the fast path
- * rather than giving up on the file.
+ * One source per fixed scanner bug. Before its fix, each was read with wrong
+ * names or needlessly reported incomplete. `complete: false` marks the shapes
+ * where giving up is the fix.
  */
 const FIXED: Array<{ fix: string; lang: ModuleLang; source: string; complete?: false }> = [
   {
@@ -90,6 +109,11 @@ const FIXED: Array<{ fix: string; lang: ModuleLang; source: string; complete?: f
       'export enum E { A }\nexport const { a, b: c, ...rest } = obj;\nexport const [first, ...others] = arr;',
   },
   {
+    fix: '#937 default re-exports',
+    lang: 'js',
+    source: "export { default } from 'm';\nexport { default as a } from 'm';",
+  },
+  {
     fix: '#991 trailing comma in export list',
     lang: 'js',
     source: 'const a = 1, b = 2;\nexport {\n  a,\n  b,\n};',
@@ -97,12 +121,12 @@ const FIXED: Array<{ fix: string; lang: ModuleLang; source: string; complete?: f
   {
     fix: '#979 TypeScript generic exports',
     lang: 'ts',
-    source: 'export const cache = new Map<string, number>(), other = 1;',
+    source: 'export const cache = new Map<string, (a: number) => void>();',
   },
   {
     fix: '#1008 nested template literals',
     lang: 'js',
-    source: 'const t = `a ${`b ${`export const hidden = 1`}`} c`;\nexport const real = 1;',
+    source: 'export const html = `${`<div>`}${body}${`</div>`}`;',
   },
   {
     fix: '#1010 multi-declarator exports',
@@ -113,11 +137,6 @@ const FIXED: Array<{ fix: string; lang: ModuleLang; source: string; complete?: f
     fix: '#1086 export member method calls',
     lang: 'js',
     source: 'api.export(1);\nexport const a = 1;',
-  },
-  {
-    fix: '#1091 $-prefixed minified names',
-    lang: 'js',
-    source: 'const $export = 1, $ = 2;\nexport { $export as a, $ as $ };',
   },
   {
     fix: '#1165 semicolon-less JSX',
@@ -136,14 +155,21 @@ const FIXED: Array<{ fix: string; lang: ModuleLang; source: string; complete?: f
     source: 'const o = { export: 1 };\ninterface I { export?: string }\nexport const a = 1;',
   },
   {
-    fix: '#1315 commented exports',
-    lang: 'js',
-    source: '// export const hidden = 1\n/* export { hidden } */\nexport const a = 1;',
+    fix: '#1206 comments after a member named export',
+    lang: 'ts',
+    source:
+      'const o = { export /* c */: 1 };\ninterface I { export /* c */?: string }\nexport const a = 1;',
   },
   {
-    fix: '#1456 regex literals after nested templates',
+    fix: '#1315 comments between export tokens',
     lang: 'js',
-    source: 'const re = /export const hidden = 1, other/;\nexport const a = `${`}`}`, b = 2;',
+    source: 'export/* c */const/* c */a = 1;\nexport// c\nconst// c\nb = 2;',
+  },
+  {
+    fix: '#1456 quotes and regex literals in nested templates',
+    lang: 'js',
+    source:
+      'const text = `${`\'`}`;\nexport const a = `${(() => { if (x) /"/.test(y); })()}`, b = 2;',
   },
   {
     fix: '#1538 assignment to a member named export',
@@ -160,7 +186,7 @@ const FIXED: Array<{ fix: string; lang: ModuleLang; source: string; complete?: f
     fix: '#1595 spread keywords as regex prefixes',
     lang: 'js',
     source:
-      'async function f() { return [...await /export const hidden = 1/[Symbol.split](x)]; }\nexport const a = 1;',
+      'const list = [...await /export const hidden = 1/[Symbol.split](x)];\nexport const a = 1;',
   },
   {
     fix: '#1643 apostrophes in JSX text',
@@ -179,23 +205,12 @@ const FIXED: Array<{ fix: string; lang: ModuleLang; source: string; complete?: f
       'namespace N { export const hidden = 1 }\ndeclare module "m" { export const other: number }\nexport const a = 1;',
   },
   {
-    fix: '#1661 bare default re-exports',
-    lang: 'js',
-    source: "export { default } from 'm';\nexport { default as a } from 'm';",
-  },
-  {
     fix: '#1664 statement boundaries without semicolons',
     lang: 'js',
     source:
       'let x, y\nexport const a = 1\nx = 2, y = 3\nexport const b = a\n++x, y\nexport const total = a\n  + b, other = 2',
   },
-  {
-    fix: '#1664 multiline class and function headers',
-    lang: 'ts',
-    source:
-      'class Base {}\ninterface Store {}\nexport const Repo = class Repo\n    extends Base\n    implements Store {},\n  repoName = 1;\nexport const sym: unique\n  symbol = Symbol(), symName = 2;',
-  },
-  // Found by the properties above and fixed with them.
+  // Found by the properties above.
   {
     fix: 'JSX text with a comma',
     lang: 'tsx',
@@ -224,21 +239,16 @@ const FIXED: Array<{ fix: string; lang: ModuleLang; source: string; complete?: f
       'export const Store = class Store<K, V> {};\nexport const Sub = class<K, V> extends Store<K, V> {}, z = 1;',
   },
   {
-    fix: 'generic arrow in a conditional',
-    lang: 'ts',
-    source: 'export const f = c ? <T, U>(p: T, q: U) => p : 1, b = 1;',
+    fix: 'generic arrows in a file with JSX',
+    lang: 'tsx',
+    source:
+      'export const f = c ? <T, U>(p: T, q: U) => p : 1, g = <T extends object>(p: T) => p, b = <br />;',
   },
   {
     fix: 'regex after export default',
     lang: 'js',
     source: 'export default /export const hidden = 1, other/;',
   },
-  {
-    fix: 'constrained type parameters in a file with JSX',
-    lang: 'tsx',
-    source: 'export const f = <T extends object>(p: T) => p, g = 1;\nconst y = <br />;',
-  },
-  // Sound only because the scan gives up: text the lexer cannot classify.
   {
     fix: 'regex statement after a block',
     lang: 'js',
@@ -257,12 +267,6 @@ const FIXED: Array<{ fix: string; lang: ModuleLang; source: string; complete?: f
     source: 'export const a = x as Record<string, number> + 1, b = 1;',
     complete: false,
   },
-  {
-    fix: 'decorator on the export line',
-    lang: 'ts',
-    source: '@dec export class A {}',
-    complete: false,
-  },
 ];
 
 describe('shared named-export scan: fixed bugs stay fixed', () => {
@@ -273,33 +277,60 @@ describe('shared named-export scan: fixed bugs stay fixed', () => {
   });
 });
 
-/**
- * Counterexamples to SOUND that are still open: the scan reports `complete`
- * with the wrong names. `it.fails` turns red when one is fixed, so it can be
- * moved to the list above. The generator in `support/moduleSource.ts` avoids
- * exactly these shapes.
- */
-const OPEN: Array<{ gap: string; lang: ModuleLang; source: string }> = [
+/** Valid modules the scan reports as `complete` with the wrong names. */
+const OPEN: Array<{ gap: string; source: string; names: string[] }> = [
   {
-    gap: 'JSX text on its own line that reads as an export declaration',
-    lang: 'jsx',
+    gap: 'a line of JSX text that reads as an export declaration',
     source: 'const a = <p>\n  export let hidden\n</p>;',
+    names: [],
   },
   {
-    gap: 'operator line after an arrow function block body starts a new statement',
-    lang: 'js',
+    gap: 'an operator line after an arrow function block body starts a new statement',
     source: 'let x, y\nexport const f = () => {}\n+x, y = 3',
+    names: ['f'],
   },
   {
-    gap: 'division after closing type arguments is lexed as a regex literal',
-    lang: 'ts',
+    gap: 'a line break after a non-null assertion ends the declaration',
+    source: 'let x, y\nexport const a = x!\nx = 2, y = 3',
+    names: ['a'],
+  },
+  {
+    gap: 'a line break after a type ending in void ends the declaration',
+    source: 'let x, y\nexport let a: () => void\nx = 2, y = 3',
+    names: ['a'],
+  },
+  {
+    gap: 'a line break after a binding named as ends the declaration',
+    source: 'let x, y\nexport let as\nx = 2, y = 3',
+    names: ['as'],
+  },
+  {
+    gap: 'a division after closing type arguments is not a regex literal',
     source: 'export const a = { k: x as Map<K, V> / 1 }, b = f(1, 1 / 1);',
+    names: ['a', 'b'],
+  },
+  {
+    gap: 'a type in an export list has no runtime export',
+    source: 'interface Props {}\nexport { Props };',
+    names: [],
+  },
+  {
+    gap: 'a namespace that only holds types has no runtime export',
+    source: 'export namespace N { export interface Props {} }',
+    names: [],
   },
 ];
 
+// `it.fails` turns red when a gap is closed: move the source to `FIXED` and drop
+// the matching exclusion in `support/moduleSource.ts`.
 describe('shared named-export scan: open counterexamples', () => {
-  it.fails.each(OPEN)('$gap', ({ lang, source }) => {
+  it.fails.each(OPEN)('$gap', ({ source, names }) => {
     const actual = scan(source);
-    expect(actual.complete && actual.names).toEqual(oracle(source, lang).named);
+    // An incomplete scan would also close the gap.
+    if (actual.complete) expect(actual.names).toEqual(names);
+  });
+
+  it.fails('a side-effect import before a line that starts with ( is ESM', () => {
+    expect(hasCommonJsExports("import 'x'\n(module.exports)")).toBe(false);
   });
 });

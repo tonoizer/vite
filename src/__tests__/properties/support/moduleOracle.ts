@@ -60,7 +60,9 @@ export type ModuleExports = {
 /**
  * The runtime export surface of a module as the ECMAScript and TypeScript
  * grammars define it. Type-only exports and `declare` declarations have no
- * runtime binding.
+ * runtime binding. Names are not resolved: `export { T }` of a local type and a
+ * namespace that only holds types count as runtime exports, though TypeScript
+ * erases both.
  */
 export function getModuleExports(parsed: ParsedModule): ModuleExports {
   const named: string[] = [];
@@ -98,13 +100,19 @@ export function getModuleExports(parsed: ParsedModule): ModuleExports {
         case 'FunctionDeclaration':
         case 'ClassDeclaration':
         case 'TSEnumDeclaration':
-        case 'TSModuleDeclaration':
+        case 'TSImportEqualsDeclaration':
           named.push(declaration.id.name);
           break;
+        case 'TSModuleDeclaration': {
+          // `namespace A.B {}` declares `A`.
+          let id = declaration.id;
+          while (id.type === 'TSQualifiedName') id = id.left;
+          named.push(id.name);
+          break;
+        }
         case 'TSDeclareFunction':
         case 'TSTypeAliasDeclaration':
         case 'TSInterfaceDeclaration':
-        case 'TSImportEqualsDeclaration':
           break;
         default:
           throw new Error(`Unexpected exported declaration ${declaration.type}`);
