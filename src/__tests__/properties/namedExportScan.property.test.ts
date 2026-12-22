@@ -267,6 +267,12 @@ const FIXED: Array<{ fix: string; lang: ModuleLang; source: string; complete?: f
     source: 'export const a = x as Record<string, number> + 1, b = 1;',
     complete: false,
   },
+  {
+    fix: 'a line of JSX text that reads as an export declaration',
+    lang: 'jsx',
+    source: 'const a = <p>\n  export let hidden\n</p>;',
+    complete: false,
+  },
 ];
 
 describe('shared named-export scan: fixed bugs stay fixed', () => {
@@ -279,11 +285,6 @@ describe('shared named-export scan: fixed bugs stay fixed', () => {
 
 /** Valid modules the scan reports as `complete` with the wrong names. */
 const OPEN: Array<{ gap: string; source: string; names: string[] }> = [
-  {
-    gap: 'a line of JSX text that reads as an export declaration',
-    source: 'const a = <p>\n  export let hidden\n</p>;',
-    names: [],
-  },
   {
     gap: 'an operator line after an arrow function block body starts a new statement',
     source: 'let x, y\nexport const f = () => {}\n+x, y = 3',

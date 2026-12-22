@@ -21,7 +21,6 @@ import type { ModuleLang } from './moduleOracle';
  *   - a line break after `x!`, or after a declaration with no initializer whose
  *     type ends in `void` (`uninitialized`) or whose name is `as` (`NAMES`)
  *   - `/` right after `>` (`binary`)
- *   - a line of JSX text that starts with an export declaration
  *   - an exported namespace that only holds types, and `export { T }` of a type
  *   - `import 'x'` with no semicolon before a line that starts with `(`
  *   - `import()` in a type or in a template interpolation
