@@ -209,14 +209,14 @@ function isMemberName(source: string, index: number, codePositions: Uint8Array):
 const ENDS_IN_NAME_PART = new RegExp(`(?:#|${JS_IDENTIFIER_CONTINUE})$`, 'u');
 
 /**
- * True when the word a scanner regex matched at `index` is a top-level `export`
- * token: code outside every block, not the tail of a longer name (`reexport`,
+ * True when the keyword a scanner regex matched at `index` is real top-level
+ * syntax: code outside every block, not the tail of a longer name (`reexport`,
  * `$export`, `μexport`, `#export`, the same rule as `exportKeywordRegex`), and
  * not a member name (`obj.export`). Semicolon-less code can put a declaration
  * right after either one (`x = obj.export⏎const a = 1`), which would otherwise
  * read as an export.
  */
-function isExportTokenAt(
+function isTopLevelKeywordAt(
   source: string,
   index: number,
   codePositions: Uint8Array,
@@ -246,14 +246,16 @@ function isStatementStart(source: string, index: number): boolean {
   return true;
 }
 
-/** True when the keyword a scanner regex matched at `index` starts an export declaration. */
+/** True when the `export` a scanner regex matched at `index` starts an export declaration. */
 function isKeywordAt(
   source: string,
   index: number,
   codePositions: Uint8Array,
   topLevel: Uint8Array
 ): boolean {
-  return isExportTokenAt(source, index, codePositions, topLevel) && isStatementStart(source, index);
+  return (
+    isTopLevelKeywordAt(source, index, codePositions, topLevel) && isStatementStart(source, index)
+  );
 }
 
 /** Unsupported export syntax only matters at module scope. */
@@ -395,9 +397,13 @@ function getMutableExportsFromFile(
       'gu'
     );
     while ((match = declarationRegex.exec(source)) !== null) {
-      if (!isKeywordAt(source, match.index, codePositions, topLevel)) continue;
+      if (!isTopLevelKeywordAt(source, match.index, codePositions, topLevel)) continue;
+      if (match[0].startsWith('export')) {
+        if (!isStatementStart(source, match.index)) continue;
+        mutableExports.add(match[1]);
+      }
+      // A plain declaration may follow `(` or `)`: `for (var i…)`, `if (a) var b…`.
       mutableBindings.add(match[1]);
-      if (match[0].trimStart().startsWith('export')) mutableExports.add(match[1]);
     }
 
     const listRegex = /export\s*\{([^}]+)\}(?:\s*from\s*['"]([^'"]+)['"])?/g;
@@ -949,7 +955,7 @@ function getNamedExportsViaRegex(
     if (recognizedExportStarts.has(match.index)) continue;
     // A member named `export` is not an export declaration. An `export` that
     // does not start a statement was skipped above and is unknown syntax here.
-    if (!isExportTokenAt(source, match.index, codePositions, topLevel)) continue;
+    if (!isTopLevelKeywordAt(source, match.index, codePositions, topLevel)) continue;
 
     let nextCodeIndex = match.index + match[0].length;
     while (

@@ -86,6 +86,43 @@ function expectLiveSingletonProxy(generatedCode: string, pkg: string, namedExpor
   expect(generatedCode).not.toMatch(/const \{[^}]+\} = exportModule;/);
 }
 
+/** Run `inspect` for a package whose configured `import` is a file containing `source`. */
+function withSharedSource<T>(
+  importPath: string,
+  source: string,
+  inspect: (shareItem: ShareItem) => T
+): T {
+  const readFileSyncMock = vi.mocked(readFileSync);
+  const originalRead = readFileSyncMock.getMockImplementation() as typeof readFileSync;
+  readFileSyncMock.mockImplementation(((filePath: string, ...args: unknown[]) =>
+    String(filePath) === importPath
+      ? source
+      : (originalRead as (...args: unknown[]) => unknown)(
+          filePath,
+          ...args
+        )) as typeof readFileSync);
+  invalidateSharedExportInspectionCache(importPath);
+  try {
+    return inspect({
+      name: 'mock-package-with-reserved',
+      from: '',
+      version: '1.0.0',
+      shareConfig: { import: importPath, singleton: true, requiredVersion: '^1.0.0' },
+      scope: 'default',
+    });
+  } finally {
+    readFileSyncMock.mockImplementation(originalRead);
+    invalidateSharedExportInspectionCache(importPath);
+  }
+}
+
+/** The runtime named exports scanned from `source`, or `undefined` when they are unknown. */
+function scanSharedExports(importPath: string, source: string): string[] | undefined {
+  return withSharedSource(importPath, source, (shareItem) =>
+    getSharedNamedExports(shareItem.name, shareItem)
+  );
+}
+
 // The mocked graph has one copy of each package, wherever it is looked up from.
 vi.mocked(findPackageFrom).mockImplementation((name) => getInstalledPackageJson(name));
 
@@ -1610,6 +1647,20 @@ describe('writeLoadShareModule', () => {
     );
   });
 
+  it.each(['for (var current = 0; current < 3; current++) {}', 'if (ready) var current = 1;'])(
+    'forwards a mutable export declared inside a statement (%s)',
+    (declaration) => {
+      withSharedSource(
+        '/repo/packages/export-as-name.js',
+        `${declaration}\nexport { current };`,
+        (shareItem) =>
+          writePreBuildLibPath(shareItem.name, shareItem, getNormalizeModuleFederationOptions())
+      );
+
+      expect(writeSyncSpy.mock.calls.at(-1)?.[0]).toContain('export { current } from');
+    }
+  );
+
   it('caches the mutable export walk across repeated shared resolves', () => {
     const pkg = 'mock-package-mutable-barrel';
     const mockShareItem: ShareItem = {
@@ -2623,6 +2674,35 @@ describe('writeLoadShareModule', () => {
     const generatedCode = writeSyncSpy.mock.calls.at(-1)?.[0] as string;
 
     expectLiveSingletonProxy(generatedCode, pkg, ['config', 'reexport']);
+  });
+
+  it.each([
+    ['a regex literal after a block', 'function a() {} /export const x = 1/.test(s);'],
+    ['JSX text on the line of its tag', 'export const A = <p>export let hidden = 1</p>;'],
+    ['JSX text naming a list', 'export const A = <p>export {hidden}</p>;'],
+    ['a decorator on the same line', '@dec export class A {}'],
+  ])('does not treat an export that starts no statement as complete (%s)', (_case, source) => {
+    expect(
+      scanSharedExports('/repo/packages/export-as-name.js', `${source}\nexport const visible = 1;`)
+    ).toBeUndefined();
+  });
+
+  it.each([
+    ['after `}` and `;`', 'function a(){}export{a};export const b=1', ['b', 'a']],
+    [
+      'after a same-line comment',
+      '/* a */ export const a = 1; /* b */ export const b = 2',
+      ['a', 'b'],
+    ],
+    [
+      'after a semicolon-less line',
+      'foo()\r\nexport const a = 1\u2028export const b = 2',
+      ['a', 'b'],
+    ],
+    ['after a decorator line', '@dec\nexport class A {}', ['A']],
+    ['after a byte order mark', '\uFEFFexport const a = 1', ['a']],
+  ])('keeps an export that starts a statement (%s)', (_case, source, names) => {
+    expect(scanSharedExports('/repo/packages/export-as-name.js', source)).toEqual(names);
   });
 
   it('keeps semicolonless JSX exports live', () => {
