@@ -42,6 +42,23 @@ async function createWorkspaceFixture() {
 }
 
 describe('host build', () => {
+  it.each(['version-first', 'loaded-first'] as const)(
+    'gives a dynamically imported remote no chunk of its own under %s',
+    async (shareStrategy) => {
+      const output = await buildFixture({
+        fixture: 'basic-host',
+        mfOptions: { ...HOST_BASE_MF_OPTIONS, shareStrategy },
+      });
+      const chunks = output.output.filter((item) => item.type === 'chunk');
+      const modules = chunks.flatMap((chunk) => Object.keys(chunk.modules));
+      expect(modules.filter((id) => id.includes('__loadRemote__'))).toEqual([]);
+      const entry = chunks.find((chunk) =>
+        Object.keys(chunk.modules).some((id) => id.endsWith('basic-host/entry.js'))
+      );
+      expect(entry?.code).toContain('runtime.loadRemote(');
+    }
+  );
+
   it.each(['html', 'entry'] as const)(
     'emits preload data matching HTML with %s injection',
     async (inject) => {

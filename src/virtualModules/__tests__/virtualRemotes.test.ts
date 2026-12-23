@@ -4,6 +4,7 @@ import VirtualModule from '../../utils/VirtualModule';
 import {
   addUsedRemote,
   ensureUsedRemote,
+  generateRemoteLoader,
   generateRemotes,
   getRemoteVirtualModule,
   getStaticRemotes,
@@ -896,5 +897,69 @@ describe('generateRemotes', () => {
       expect(code).toContain('const mod = getModule();');
       expect(code).toContain('return prop in mod ? mod[prop] : mod.default?.[prop];');
     });
+  });
+});
+
+describe('generateRemoteLoader', () => {
+  function createLoader(loadRemote: (id: string) => Promise<unknown>) {
+    const registerRemotes = vi.fn();
+    const code = generateRemoteLoader({ remotes: {}, internalName: 'loader_test' } as never)
+      .replace(/import\("[^"]*"\)/, '__importHostInit()')
+      .replace('export const loadRemoteModule =', 'return');
+    const load = new Function('globalThis', '__importHostInit', code)({}, async () => ({
+      hostInitPromise: Promise.resolve({ loadRemote, registerRemotes, shareScopeMap: {} }),
+    })) as (id: string, runtimeId: string, registration?: object) => Promise<any>;
+    return { load, registerRemotes };
+  }
+
+  it('resolves with a namespace and loads each remote once', async () => {
+    const loadRemote = vi.fn(async () => ({ __esModule: true, default: 'card', named: 1 }));
+    const { load, registerRemotes } = createLoader(loadRemote);
+
+    const [first, second] = await Promise.all([
+      load('r/Card', 'x_r/Card'),
+      load('r/Card', 'x_r/Card'),
+    ]);
+    const third = await load('r/Card', 'x_r/Card');
+
+    for (const ns of [first, second, third]) {
+      expect({ ...ns }).toEqual({ default: 'card', named: 1 });
+      expect(ns[Symbol.toStringTag]).toBe('Module');
+    }
+    expect(loadRemote).toHaveBeenCalledTimes(1);
+    expect(loadRemote).toHaveBeenCalledWith('x_r/Card');
+    expect(registerRemotes).not.toHaveBeenCalled();
+  });
+
+  it('registers a loaded-first remote before loading it', async () => {
+    const { load, registerRemotes } = createLoader(async () => ({ default: 1 }));
+    await load('r/Card', 'x_r/Card', { name: 'x_r' });
+    expect(registerRemotes).toHaveBeenCalledWith([{ name: 'x_r' }]);
+  });
+
+  it('rejects a failed load and starts a new one on the next import', async () => {
+    const loadRemote = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce({ default: 'back' });
+    const { load } = createLoader(loadRemote);
+    await expect(load('r/Card', 'x_r/Card')).rejects.toThrow('offline');
+    await expect(load('r/Card', 'x_r/Card')).resolves.toMatchObject({ default: 'back' });
+  });
+
+  it('waits for the remotes an expose imports statically', async () => {
+    let ready = false;
+    const pending = Promise.resolve().then(() => (ready = true));
+    const { load } = createLoader(async () => ({
+      default: 1,
+      __mf_remote_dependency_pending: pending,
+    }));
+    await load('r/Card', 'x_r/Card');
+    expect(ready).toBe(true);
+  });
+
+  it('resolves with a component that renders nothing when a plugin swallowed the error', async () => {
+    const { load } = createLoader(async () => undefined);
+    expect((await load('r/Card', 'x_r/Card')).default()).toBeNull();
   });
 });

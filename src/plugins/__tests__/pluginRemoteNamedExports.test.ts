@@ -9,7 +9,8 @@ const { getIsRolldownMock, getInstalledPackageEntryMock } = vi.hoisted(() => ({
   getInstalledPackageEntryMock: vi.fn((): string | undefined => undefined),
 }));
 
-vi.mock('../../utils/packageUtils', () => ({
+vi.mock('../../utils/packageUtils', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../utils/packageUtils')>()),
   getIsRolldown: getIsRolldownMock,
   getInstalledPackageEntry: getInstalledPackageEntryMock,
 }));
@@ -304,6 +305,52 @@ describe('pluginRemoteNamedExports', () => {
       for (const code of cases) {
         await expect(transform(code)).resolves.toBeUndefined();
       }
+    });
+  });
+
+  describe('remote loader', () => {
+    async function transformBuild(code: string, build = {}, options = {}) {
+      const plugin = pluginRemoteNamedExports({ ...OPTIONS, ...options });
+      (plugin.configResolved as (config: object) => void)({ command: 'build', root: '/', build });
+      const result = await callTransform(plugin, createContext(), code, '/src/app.js');
+      return result?.code as string | undefined;
+    }
+
+    it('loads remotes without a wrapper module in browser builds', async () => {
+      const result = await transformBuild(
+        'export const a = () => import("remoteApp/a");\nexport const b = () => import("remoteApp/b"); // end'
+      );
+      expect(result).not.toContain('import("remoteApp');
+      expect(result).toMatch(/a = \(\) => __mfLoadRemoteModule\("remoteApp\/a", "[^"]+\/a"\);/);
+      expect(result).toMatch(/b = \(\) => __mfLoadRemoteModule\("remoteApp\/b", "[^"]+\/b"\);/);
+      expect(result!.match(/import \{ loadRemoteModule as __mfLoadRemoteModule \}/g)).toHaveLength(
+        1
+      );
+      expect(() => parseAst(result!)).not.toThrow();
+    });
+
+    it('passes the registration a loaded-first host registers on demand', async () => {
+      const result = await transformBuild(
+        'export const a = () => import("remoteApp/a");',
+        {},
+        { shareStrategy: 'loaded-first' }
+      );
+      expect(result).toMatch(
+        /__mfLoadRemoteModule\("remoteApp\/a", "[^"]+", \{.*"alias":"remoteApp"/
+      );
+    });
+
+    it('keeps the wrapper module in server builds', async () => {
+      const result = await transformBuild('export const a = () => import("remoteApp/a");', {
+        ssr: true,
+      });
+      expect(result).toContain('import("remoteApp/a").then(');
+    });
+
+    it('does not turn a CommonJS module into ESM', async () => {
+      const result = await transformBuild('module.exports = () => import("remoteApp/a");');
+      expect(result).toContain('import("remoteApp/a").then(');
+      expect(result).not.toContain('__mfLoadRemoteModule');
     });
   });
 

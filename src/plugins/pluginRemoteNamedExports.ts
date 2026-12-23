@@ -14,6 +14,7 @@
  *
  *   import("remote/xxx")
  *     → import("remote/xxx").then(…)  // spreads __moduleExports into namespace
+ *     → loadRemoteModule("remote/xxx", …)  // browser builds: no wrapper chunk to download
  *
  *   import("./page")  // loaded-first, when ./page's static graph imports remote/xxx
  *     → Promise.all([import("remote/xxx").then(…pending)]).then(() => import("./page"))
@@ -22,18 +23,22 @@
  * statically resolve the set of exported names from a federated remote at
  * build time.  Use explicit named re-exports instead.
  */
-import type { Plugin } from 'vite';
+import type { Plugin, ResolvedConfig } from 'vite';
 import { createCodePositionMap } from '../utils/codePositionMap';
 import { CodeRewriter, type SourceMapLike } from '../utils/codeRewriter';
 import { findModuleImportDescriptors } from '../utils/htmlEntryUtils';
 import { isRemoteSpecifier } from '../utils/hostProvidesAllShared';
 import { getInstalledPackageEntry } from '../utils/packageUtils';
 import { isNodeModulePath } from '../utils/pathNormalization';
+import { isServerBuildContext } from '../utils/remoteConsumerTarget';
 import { collectRemoteDependencies, type RemoteDependencyCache } from '../utils/remoteDependencies';
+import { remoteNamespaceInteropCode } from '../utils/remoteNamespaceInterop';
 import type { NormalizedModuleFederationOptions } from '../utils/normalizeModuleFederationOptions';
 import {
   LOAD_REMOTE_TAG,
   LOAD_SHARE_TAG,
+  getRemoteLoaderArguments,
+  getRemoteLoaderImportId,
   markDynamicRemote,
   markStaticRemote,
 } from '../virtualModules';
@@ -163,6 +168,8 @@ function parseNamedSpecifiers<T extends NamedSpecifierKind>(
     });
 }
 
+const REMOTE_LOADER_LOCAL = '__mfLoadRemoteModule';
+
 function wrapDynamicImport(original: string): string {
   return (
     `${original}.then(function(__mf_m__) {\n` +
@@ -171,42 +178,29 @@ function wrapDynamicImport(original: string): string {
     `    ? __mf_pending__.then(function(__mf_resolved__) { return __mf_resolved__ || __mf_m__; })\n` +
     `    : Promise.resolve(__mf_m__);\n` +
     `  return __mf_ready__.then(function(__mf_m__) {\n` +
-    `  if (!__mf_m__ || !__mf_m__.__moduleExports) {\n` +
-    `    if (__mf_m__ && __mf_m__.default && typeof __mf_m__.default === "object" && __mf_m__.default.__esModule) {\n` +
-    `      var __mf_nested_e__ = __mf_m__.default;\n` +
-    `      var __mf_nested_ns__ = Object.create(null);\n` +
-    `      Object.defineProperty(__mf_nested_ns__, Symbol.toStringTag, { value: "Module" });\n` +
-    `      Object.keys(__mf_nested_e__).forEach(function(k) { if (k !== "__esModule") __mf_nested_ns__[k] = __mf_nested_e__[k] });\n` +
-    `      if ("default" in __mf_nested_e__) __mf_nested_ns__.default = __mf_nested_e__.default;\n` +
-    `      return __mf_nested_ns__;\n` +
-    `    }\n` +
-    `    var __mf_flat_ns__ = Object.create(null);\n` +
-    `    Object.defineProperty(__mf_flat_ns__, Symbol.toStringTag, { value: "Module" });\n` +
-    `    var __mf_src__ = __mf_m__;\n` +
-    `    if (__mf_src__ && __mf_src__.default && typeof __mf_src__.default === "object" && __mf_src__.default.__esModule) __mf_src__ = __mf_src__.default;\n` +
-    `    if (__mf_src__) {\n` +
-    `      Object.keys(__mf_src__).forEach(function(k) { if (k !== "__esModule") __mf_flat_ns__[k] = __mf_src__[k]; });\n` +
-    `      __mf_flat_ns__.default = "default" in __mf_src__ ? __mf_src__.default : __mf_src__;\n` +
-    `    }\n` +
-    `    return __mf_flat_ns__;\n` +
-    `  }\n` +
-    `  var __mf_ns__ = Object.create(null);\n` +
-    `  Object.defineProperty(__mf_ns__, Symbol.toStringTag, { value: "Module" });\n` +
-    `  var __mf_e__ = __mf_m__.__moduleExports;\n` +
-    `  if (__mf_e__ && __mf_e__.default && typeof __mf_e__.default === "object" && __mf_e__.default.__esModule) __mf_e__ = __mf_e__.default;\n` +
-    `  Object.keys(__mf_e__).forEach(function(k) { if (k !== "__esModule") __mf_ns__[k] = __mf_e__[k] });\n` +
-    `  if ("default" in __mf_e__) __mf_ns__.default = __mf_e__.default;\n` +
-    `  else if ("default" in __mf_m__) __mf_ns__.default = __mf_m__.default;\n` +
-    `  return __mf_ns__;\n` +
+    remoteNamespaceInteropCode +
     `  });\n` +
     `})`
+  );
+}
+
+// `require`, `module` and `exports` mark a module the bundler reads as CommonJS,
+// which a static import would turn into ESM.
+const COMMONJS_RE = /\b(?:require|module|exports)\b/;
+
+function canAddStaticImport(ast: { body: Array<{ type: string }> }, code: string): boolean {
+  return (
+    ast.body.some(({ type }) => /^(?:Import|Export).*Declaration$/.test(type)) ||
+    !COMMONJS_RE.test(code)
   );
 }
 
 function applyRewrites(
   code: string,
   imports: ImportInfo[],
-  id: string
+  id: string,
+  /** Set when remotes load through the shared loader instead of a wrapper chunk each. */
+  loaderOptions?: NormalizedModuleFederationOptions
 ): { code: string; map: SourceMapLike } | undefined {
   if (imports.length === 0) return;
 
@@ -215,6 +209,7 @@ function applyRewrites(
   // Per-file counter — deterministic regardless of file processing order.
   let counter = 0;
   const dependencyPendingIds: string[] = [];
+  let usesLoader = false;
 
   for (const imp of imports) {
     switch (imp.kind) {
@@ -304,7 +299,15 @@ function applyRewrites(
       }
 
       case 'dynamic': {
-        ms.overwrite(imp.start, imp.end, wrapDynamicImport(imp.originalText));
+        const useLoader = loaderOptions && !imp.source.includes(LOAD_REMOTE_TAG);
+        ms.overwrite(
+          imp.start,
+          imp.end,
+          useLoader
+            ? `${REMOTE_LOADER_LOCAL}(${getRemoteLoaderArguments(imp.source, loaderOptions)})`
+            : wrapDynamicImport(imp.originalText)
+        );
+        usesLoader ||= Boolean(useLoader);
         changed = true;
         break;
       }
@@ -327,12 +330,14 @@ function applyRewrites(
   }
 
   if (!changed) return;
-  if (dependencyPendingIds.length > 0) {
-    ms.overwrite(
-      code.length,
-      code.length,
-      `\nexport const __mf_remote_dependency_pending = Promise.all([${dependencyPendingIds.join(', ')}]);`
-    );
+  const appended = [
+    usesLoader &&
+      `import { loadRemoteModule as ${REMOTE_LOADER_LOCAL} } from ${JSON.stringify(getRemoteLoaderImportId(loaderOptions!))};`,
+    dependencyPendingIds.length > 0 &&
+      `export const __mf_remote_dependency_pending = Promise.all([${dependencyPendingIds.join(', ')}]);`,
+  ].filter(Boolean);
+  if (appended.length > 0) {
+    ms.overwrite(code.length, code.length, `\n${appended.join('\n')}`);
   }
   return {
     code: ms.toString(),
@@ -585,6 +590,7 @@ export function pluginRemoteNamedExports(options: NormalizedModuleFederationOpti
   const waitsAtDynamicImports = options.shareStrategy === 'loaded-first';
   let remoteDependencyCache: RemoteDependencyCache = new Map();
   let root = process.cwd();
+  let viteConfig: ResolvedConfig | undefined;
 
   function isRemoteImport(source: string, importerId: string): boolean {
     return (
@@ -602,6 +608,7 @@ export function pluginRemoteNamedExports(options: NormalizedModuleFederationOpti
     name: 'module-federation-remote-named-exports',
     enforce: 'post',
     configResolved(config) {
+      viteConfig = config;
       root = config.root || process.cwd();
     },
     watchChange() {
@@ -639,9 +646,14 @@ export function pluginRemoteNamedExports(options: NormalizedModuleFederationOpti
         }
 
         let imports: ImportInfo[] | undefined;
+        let useRemoteLoader = false;
 
         try {
           const ast = this.parse(code);
+          useRemoteLoader =
+            viteConfig?.command === 'build' &&
+            !isServerBuildContext(this, viteConfig) &&
+            canAddStaticImport(ast, code);
           imports = await collectFromAST(ast, code, matchesRemoteImport, collectLocalDynamic);
         } catch {
           if ((id.includes('.vue') || id.includes('.svelte')) && /^\s*</.test(code)) return;
@@ -671,7 +683,7 @@ export function pluginRemoteNamedExports(options: NormalizedModuleFederationOpti
         for (const remoteImport of imports) {
           if (remoteImport.kind === 'dynamic') markDynamicRemote(remoteImport.source, options);
         }
-        return applyRewrites(code, imports, id);
+        return applyRewrites(code, imports, id, useRemoteLoader ? options : undefined);
       },
     },
   };
