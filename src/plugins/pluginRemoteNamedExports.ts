@@ -30,6 +30,7 @@ import { isRemoteSpecifier } from '../utils/hostProvidesAllShared';
 import { getInstalledPackageEntry } from '../utils/packageUtils';
 import { isNodeModulePath } from '../utils/pathNormalization';
 import { collectRemoteDependencies, type RemoteDependencyCache } from '../utils/remoteDependencies';
+import { remoteNamespaceInteropCode } from '../utils/remoteNamespaceInterop';
 import type { NormalizedModuleFederationOptions } from '../utils/normalizeModuleFederationOptions';
 import {
   LOAD_REMOTE_TAG,
@@ -171,33 +172,7 @@ function wrapDynamicImport(original: string): string {
     `    ? __mf_pending__.then(function(__mf_resolved__) { return __mf_resolved__ || __mf_m__; })\n` +
     `    : Promise.resolve(__mf_m__);\n` +
     `  return __mf_ready__.then(function(__mf_m__) {\n` +
-    `  if (!__mf_m__ || !__mf_m__.__moduleExports) {\n` +
-    `    if (__mf_m__ && __mf_m__.default && typeof __mf_m__.default === "object" && __mf_m__.default.__esModule) {\n` +
-    `      var __mf_nested_e__ = __mf_m__.default;\n` +
-    `      var __mf_nested_ns__ = Object.create(null);\n` +
-    `      Object.defineProperty(__mf_nested_ns__, Symbol.toStringTag, { value: "Module" });\n` +
-    `      Object.keys(__mf_nested_e__).forEach(function(k) { if (k !== "__esModule") __mf_nested_ns__[k] = __mf_nested_e__[k] });\n` +
-    `      if ("default" in __mf_nested_e__) __mf_nested_ns__.default = __mf_nested_e__.default;\n` +
-    `      return __mf_nested_ns__;\n` +
-    `    }\n` +
-    `    var __mf_flat_ns__ = Object.create(null);\n` +
-    `    Object.defineProperty(__mf_flat_ns__, Symbol.toStringTag, { value: "Module" });\n` +
-    `    var __mf_src__ = __mf_m__;\n` +
-    `    if (__mf_src__ && __mf_src__.default && typeof __mf_src__.default === "object" && __mf_src__.default.__esModule) __mf_src__ = __mf_src__.default;\n` +
-    `    if (__mf_src__) {\n` +
-    `      Object.keys(__mf_src__).forEach(function(k) { if (k !== "__esModule") __mf_flat_ns__[k] = __mf_src__[k]; });\n` +
-    `      __mf_flat_ns__.default = "default" in __mf_src__ ? __mf_src__.default : __mf_src__;\n` +
-    `    }\n` +
-    `    return __mf_flat_ns__;\n` +
-    `  }\n` +
-    `  var __mf_ns__ = Object.create(null);\n` +
-    `  Object.defineProperty(__mf_ns__, Symbol.toStringTag, { value: "Module" });\n` +
-    `  var __mf_e__ = __mf_m__.__moduleExports;\n` +
-    `  if (__mf_e__ && __mf_e__.default && typeof __mf_e__.default === "object" && __mf_e__.default.__esModule) __mf_e__ = __mf_e__.default;\n` +
-    `  Object.keys(__mf_e__).forEach(function(k) { if (k !== "__esModule") __mf_ns__[k] = __mf_e__[k] });\n` +
-    `  if ("default" in __mf_e__) __mf_ns__.default = __mf_e__.default;\n` +
-    `  else if ("default" in __mf_m__) __mf_ns__.default = __mf_m__.default;\n` +
-    `  return __mf_ns__;\n` +
+    remoteNamespaceInteropCode +
     `  });\n` +
     `})`
   );

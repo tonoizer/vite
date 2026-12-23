@@ -449,6 +449,53 @@ ${command === 'serve' && consumer === 'server' ? getServerThenExport() : ''}
 export { __mfDefaultExport as default };`;
 }
 
+/** Starts a remote load, or joins the one already running for `remoteCacheKey`. */
+function getStartRemoteLoadCode(
+  runtimePromise: string,
+  registerRemoteCode: string,
+  runtimeRemoteId: string
+) {
+  return `const pendingKey = "__mf_pending__" + remoteCacheKey;
+      if (!__mfModuleCache.remote[pendingKey]) {
+        const pending = ${runtimePromise}
+          .then((runtime) => {
+            ${registerRemoteCode}
+            const moduleCacheKey = Symbol.for(${JSON.stringify(MODULE_CACHE_SHARE_SCOPE_KEY)});
+            const shareScopes = runtime.shareScopeMap || {};
+            for (const scope of Object.values(shareScopes)) {
+              if (scope && typeof scope === "object") scope[moduleCacheKey] = __mfModuleCache;
+            }
+            shareScopes[moduleCacheKey] = __mfModuleCache;
+            return runtime.loadRemote(${runtimeRemoteId});
+          })
+          .then((mod) => Promise.resolve(mod?.__mf_remote_dependency_pending).then(() => mod))
+          .then((mod) => {
+            __mfModuleCache.remote[remoteCacheKey] = mod;
+            delete __mfModuleCache.remote[pendingKey];
+            return mod;
+          })
+          .catch((error) => {
+            if (__mfModuleCache.remote[pendingKey] === pending) {
+              delete __mfModuleCache.remote[pendingKey];
+            }
+            throw error;
+          });
+        __mfModuleCache.remote[pendingKey] = pending;
+      }
+      return __mfModuleCache.remote[pendingKey];`;
+}
+
+// Build reaches hostInitPromise through a dynamic import, like dev. A static
+// import would make hostAutoInit a module shared between the emitted hostInit
+// entry and every wrapper, which Rolldown splits into a shared chunk plus a
+// re-export facade: one extra request on the page (#1292). On the standalone
+// page the bootstrap has already evaluated hostInit before any wrapper runs,
+// so the import resolves from the module map.
+function getHostInitPromiseCode(options: NormalizedModuleFederationOptions) {
+  return `const __mfHostInitPromise = () => import(${JSON.stringify(getHostAutoInitPath(options))})
+      .then((mod) => mod.hostInitPromise);`;
+}
+
 export function generateRemotes(
   id: string,
   command: string,
@@ -481,51 +528,21 @@ export function generateRemotes(
   )}
     const { initPromise, initResolve, initReject, moduleCache: __mfModuleCache } = globalThis[globalKey];`;
   const devHostInitLine = command === 'serve' && consumer !== 'server' ? browserHostInitCode : '';
-  // Build reaches hostInitPromise through a dynamic import, like dev. A static
-  // import would make hostAutoInit a module shared between the emitted hostInit
-  // entry and every wrapper, which Rolldown splits into a shared chunk plus a
-  // re-export facade: one extra request on the page (#1292). On the standalone
-  // page the bootstrap has already evaluated hostInit before any wrapper runs,
-  // so the import resolves from the module map.
   const importLine =
     command === 'build'
       ? `${getRuntimeModuleCacheBootstrapCode(exportConditions)}
-    const __mfHostInitPromise = () => import(${JSON.stringify(hostAutoInitPath)})
-      .then((mod) => mod.hostInitPromise);`
+    ${getHostInitPromiseCode(resolvedOptions)}`
       : `${devRuntimeBootstrap}
     ${devHostInitLine}`;
   const remoteLoadRuntimePromise = command === 'build' ? '__mfHostInitPromise()' : 'initPromise';
   const remoteCacheKey = `${getRuntimeRemoteCachePrefix(options)}${id}`;
   const startRemoteLoadCode = `
       const remoteCacheKey = ${JSON.stringify(remoteCacheKey)};
-      const pendingKey = "__mf_pending__" + remoteCacheKey;
-      if (!__mfModuleCache.remote[pendingKey]) {
-        const pending = ${remoteLoadRuntimePromise}
-          .then((runtime) => {
-            ${registerRemoteCode}
-            const moduleCacheKey = Symbol.for(${JSON.stringify(MODULE_CACHE_SHARE_SCOPE_KEY)});
-            const shareScopes = runtime.shareScopeMap || {};
-            for (const scope of Object.values(shareScopes)) {
-              if (scope && typeof scope === "object") scope[moduleCacheKey] = __mfModuleCache;
-            }
-            shareScopes[moduleCacheKey] = __mfModuleCache;
-            return runtime.loadRemote(${JSON.stringify(runtimeRemoteId)});
-          })
-          .then((mod) => Promise.resolve(mod?.__mf_remote_dependency_pending).then(() => mod))
-          .then((mod) => {
-            __mfModuleCache.remote[remoteCacheKey] = mod;
-            delete __mfModuleCache.remote[pendingKey];
-            return mod;
-          })
-          .catch((error) => {
-            if (__mfModuleCache.remote[pendingKey] === pending) {
-              delete __mfModuleCache.remote[pendingKey];
-            }
-            throw error;
-          });
-        __mfModuleCache.remote[pendingKey] = pending;
-      }
-      return __mfModuleCache.remote[pendingKey];`;
+      ${getStartRemoteLoadCode(
+        remoteLoadRuntimePromise,
+        registerRemoteCode,
+        JSON.stringify(runtimeRemoteId)
+      )}`;
   const remoteLoadCode = `
     function __mfStartRemoteLoad() {
       ${startRemoteLoadCode}
