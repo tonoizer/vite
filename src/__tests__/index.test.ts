@@ -1149,11 +1149,11 @@ describe('module-federation-esm-shims', () => {
     return group.name;
   };
 
-  // Resolves the isolated preload-helper group installed on an output.
+  // Resolves the federation group that places the preload helper on an output.
   const preloadHelperGroup = (output: any): any => {
     const groups = output?.codeSplitting?.groups;
     return Array.isArray(groups)
-      ? groups.find((g: any) => g?.name === 'vite-preload-helper')
+      ? groups.find((g: any) => g?.test?.test?.('\0vite/preload-helper.js'))
       : undefined;
   };
 
@@ -1182,17 +1182,20 @@ describe('module-federation-esm-shims', () => {
     expect(mfWarn).toHaveBeenCalledTimes(1);
   });
 
-  it('groups only the configured runtime entry and helpers in a Rolldown build', () => {
+  it('groups the configured runtime entry, its helpers and the preload helper in a Rolldown build', () => {
     const plugin = getEsmShimsPlugin({ react: {} });
     const config: any = { build: {} };
     runConfig(plugin, {} as ConfigPluginContext, config, { command: 'build', mode: 'test' });
 
-    const name = federationNameFn(config.build.rolldownOptions.output);
+    const group = preloadHelperGroup(config.build.rolldownOptions.output);
     const entry = getNormalizeModuleFederationOptions().implementation;
-    expect(name(entry)).toBe('mf-runtime');
-    expect(name(entry.replace(/index\.js$/, 'helpers.js'))).toBe('mf-runtime');
-    expect(name('/other/node_modules/@module-federation/runtime/dist/index.js')).toBeNull();
-    expect(name('/app/dist/helpers.js')).toBeNull();
+    expect(group.name).toBe('mf-runtime');
+    expect(group.test.test(entry)).toBe(true);
+    expect(group.test.test(entry.replace(/index\.js$/, 'helpers.js'))).toBe(true);
+    expect(group.test.test('/other/node_modules/@module-federation/runtime/dist/index.js')).toBe(
+      false
+    );
+    expect(group.test.test('/app/dist/helpers.js')).toBe(false);
   });
 
   it('leaves consume-only loadShare wrappers to the bundler instead of a chunk each', () => {
@@ -1371,7 +1374,7 @@ describe('module-federation-esm-shims', () => {
     // A user group that shares the federation preload-helper group's name. It must
     // be matched by object identity, not name, so it isn't silently dropped.
     const userGroup = {
-      name: 'vite-preload-helper',
+      name: 'mf-runtime',
       test: /custom-preload-marker/,
       priority: 50,
     };
@@ -1391,13 +1394,11 @@ describe('module-federation-esm-shims', () => {
     expect(survivor).toEqual(userGroup);
     // The plugin still installs its own preload-helper group; both same-named
     // groups coexist because identity — not name — distinguishes them.
-    const federationHelper = groups.find(
-      (g: any) => g.name === 'vite-preload-helper' && g.test?.test('\0vite/preload-helper.js')
-    );
+    const federationHelper = groups.find((g: any) => g.test?.test('\0vite/preload-helper.js'));
     expect(federationHelper).toBeDefined();
     expect(federationHelper).not.toBe(survivor);
     expect(federationHelper.priority).toBeGreaterThan(survivor.priority);
-    expect(groups.filter((g: any) => g.name === 'vite-preload-helper')).toHaveLength(2);
+    expect(groups.filter((g: any) => g.name === 'mf-runtime')).toHaveLength(2);
     // Keeping the user group is not a conflict — no warning.
     expect(mfWarn).not.toHaveBeenCalled();
 
@@ -1406,7 +1407,7 @@ describe('module-federation-esm-shims', () => {
     runConfig(plugin, {} as ConfigPluginContext, config, { command: 'build', mode: 'test' });
     const rerun = config.build.rolldownOptions.output.codeSplitting.groups;
     expect(rerun.filter((g: any) => g.test?.source === 'custom-preload-marker')).toHaveLength(1);
-    expect(rerun.filter((g: any) => g.name === 'vite-preload-helper')).toHaveLength(2);
+    expect(rerun.filter((g: any) => g.name === 'mf-runtime')).toHaveLength(2);
   });
 
   it('composes user manualChunks behind federation chunks, keeps federation chunks isolated', () => {

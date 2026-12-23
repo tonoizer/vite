@@ -1847,8 +1847,7 @@ function federation(mfUserOptions: ModuleFederationOptions): any[] {
       // Rolldown (Vite 8+): `manualChunks` cannot relocate the injected preload
       // helper (Rolldown ignores its placement), so use `codeSplitting` instead:
       // a dynamic `name()` group reproduces the runtimeInit/loadShare isolation,
-      // and a higher-priority `test` group pulls the preload helper into its own
-      // chunk (the helper is only matched by `test`, never the `name()` fn).
+      // and a higher-priority `test` group places the preload helper.
       // User groups are kept, clamped below the federation priorities, so they
       // can only claim modules the federation groups leave behind.
       if (output.manualChunks && !isPatchedByPlugin && !warnedAboutManualChunks) {
@@ -1870,28 +1869,33 @@ function federation(mfUserOptions: ModuleFederationOptions): any[] {
       // Build only: bundledDev rebuilds never reach the `renderStart` that
       // clears the reachability cache.
       const isolateFederationDeps = snapshotOutput && userGroups.length > 0;
-      const mfPreloadGroup = {
-        name: PRELOAD_HELPER_CHUNK,
-        test: PRELOAD_HELPER_TEST,
-        priority: MF_GROUP_PRIORITY + 1,
-      };
       // Keep the stock runtime and its helpers in one cacheable chunk. Otherwise
       // Rolldown can emit a separate request for each tiny runtime entry point.
       const runtimeHelpers = getRuntimeHelpersImplementation(options.implementation);
       const groupRuntime =
         snapshotOutput &&
         options.implementation.endsWith('/@module-federation/runtime/dist/index.js');
+      // The preload helper is matched only by a `test`, never by a `name()` fn, so
+      // one `test` group takes it together with the runtime. Every page that
+      // preloads chunks already downloads the runtime: a chunk for the helper
+      // alone is one more request.
+      const mfPreloadGroup = {
+        name: groupRuntime ? 'mf-runtime' : PRELOAD_HELPER_CHUNK,
+        test: groupRuntime
+          ? new RegExp(
+              `${PRELOAD_HELPER_TEST.source}|^(?:${[options.implementation, runtimeHelpers]
+                .map(escapeRegExp)
+                .join('|')})$`
+            )
+          : PRELOAD_HELPER_TEST,
+        priority: MF_GROUP_PRIORITY + 1,
+      };
       const mfNameGroup = {
         name: isolateFederationDeps
           ? (id: string, ctx?: ChunkingModuleGraph) =>
               mfChunkName(id) ??
               getFederationDependencyChunkName(id, ctx, runtimeInitId, federationReachability)
-          : groupRuntime
-            ? (id: string) =>
-                id === options.implementation || id === runtimeHelpers
-                  ? 'mf-runtime'
-                  : mfChunkName(id)
-            : mfChunkName,
+          : mfChunkName,
         priority: MF_GROUP_PRIORITY,
         ...federationGroupDebugName,
       };
