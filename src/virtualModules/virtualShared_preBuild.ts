@@ -216,7 +216,7 @@ const ENDS_IN_NAME_PART = new RegExp(`(?:#|${JS_IDENTIFIER_CONTINUE})$`, 'u');
  * right after either one (`x = obj.export⏎const a = 1`), which would otherwise
  * read as an export.
  */
-function isKeywordAt(
+function isTopLevelKeywordAt(
   source: string,
   index: number,
   codePositions: Uint8Array,
@@ -228,6 +228,33 @@ function isKeywordAt(
     // Two code units, so a name part outside the BMP is read as one code point.
     !ENDS_IN_NAME_PART.test(source.slice(Math.max(0, index - 2), index)) &&
     !isMemberName(source, index, codePositions)
+  );
+}
+
+/**
+ * Whether a statement can start at `index`: at the start of the source, after a
+ * `;` or `}`, or on a new line. An export declaration is a statement, so an
+ * `export` anywhere else is text the lexer failed to mask (a regex literal after
+ * a block, JSX text). Comments are already blanked in `source`.
+ */
+function isStatementStart(source: string, index: number): boolean {
+  for (let previous = index - 1; previous >= 0; previous--) {
+    const char = source[previous];
+    if (char === '\n' || char === '\r' || char === '\u2028' || char === '\u2029') return true;
+    if (!/\s/.test(char)) return char === ';' || char === '}';
+  }
+  return true;
+}
+
+/** True when the `export` a scanner regex matched at `index` starts an export declaration. */
+function isKeywordAt(
+  source: string,
+  index: number,
+  codePositions: Uint8Array,
+  topLevel: Uint8Array
+): boolean {
+  return (
+    isTopLevelKeywordAt(source, index, codePositions, topLevel) && isStatementStart(source, index)
   );
 }
 
@@ -370,9 +397,13 @@ function getMutableExportsFromFile(
       'gu'
     );
     while ((match = declarationRegex.exec(source)) !== null) {
-      if (!isKeywordAt(source, match.index, codePositions, topLevel)) continue;
+      if (!isTopLevelKeywordAt(source, match.index, codePositions, topLevel)) continue;
+      if (match[0].startsWith('export')) {
+        if (!isStatementStart(source, match.index)) continue;
+        mutableExports.add(match[1]);
+      }
+      // A plain declaration may follow `(` or `)`: `for (var i…)`, `if (a) var b…`.
       mutableBindings.add(match[1]);
-      if (match[0].trimStart().startsWith('export')) mutableExports.add(match[1]);
     }
 
     const listRegex = /export\s*\{([^}]+)\}(?:\s*from\s*['"]([^'"]+)['"])?/g;
@@ -922,8 +953,9 @@ function getNamedExportsViaRegex(
   );
   while ((match = exportKeywordRegex.exec(source)) !== null) {
     if (recognizedExportStarts.has(match.index)) continue;
-    // A member named `export` is not an export declaration.
-    if (!isKeywordAt(source, match.index, codePositions, topLevel)) continue;
+    // A member named `export` is not an export declaration. An `export` that
+    // does not start a statement was skipped above and is unknown syntax here.
+    if (!isTopLevelKeywordAt(source, match.index, codePositions, topLevel)) continue;
 
     let nextCodeIndex = match.index + match[0].length;
     while (
