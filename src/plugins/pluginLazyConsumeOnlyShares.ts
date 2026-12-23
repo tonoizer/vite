@@ -149,10 +149,13 @@ export function pluginLazyConsumeOnlyShares(options: NormalizedModuleFederationO
       const rewriter = new CodeRewriter(code);
       let edited = false;
       const importMapId = normalizeVirtualModuleId(getLocalSharedImportMapPath(options));
-      const isImportMapChunk = chunkModuleIds(renderedChunk).some(
+      const importMapModule = chunkModuleIds(renderedChunk).find(
         (id) => normalizeVirtualModuleId(id) === importMapId
       );
-      if (isImportMapChunk) {
+      const providers = new Set(
+        importMapModule && this.getModuleInfo(importMapModule)?.dynamicallyImportedIds
+      );
+      if (importMapModule) {
         for (const quote of QUOTES) {
           const literal = `${quote}${LAZY_CONSUME_ONLY_SHARES_PLACEHOLDER}${quote}`;
           const start = code.indexOf(literal);
@@ -173,13 +176,20 @@ export function pluginLazyConsumeOnlyShares(options: NormalizedModuleFederationO
       // The import map's get() importers run inside init() while it seeds this
       // container's own copies, before initPromise can resolve: waiting on it there
       // deadlocks the seed. Consume-only wrappers in those chunks bridge themselves
-      // after init through the pendingShareLoads barrier instead.
-      for (const match of isImportMapChunk ? [] : code.matchAll(DYNAMIC_IMPORT_REGEX)) {
+      // after init through the pendingShareLoads barrier instead. The map can sit in
+      // the remote entry, next to dynamic imports that do need the wait.
+      for (const match of code.matchAll(DYNAMIC_IMPORT_REGEX)) {
         const [expression, , specifier] = match;
         const start = match.index!;
         const target = path.posix.normalize(path.posix.join(chunkDir, specifier));
         const shares = graph.sharesByChunk.get(target);
         if (!shares || !renderedChunk.dynamicImports.includes(target)) continue;
+        const targetChunk = chunks[target];
+        if (
+          targetChunk?.type === 'chunk' &&
+          chunkModuleIds(targetChunk).some((id) => providers.has(id))
+        )
+          continue;
         // Built only for a candidate rewrite: it is linear in the chunk size.
         codePositions ??= createCodePositionMap(code);
         if (!codePositions[start]) continue;

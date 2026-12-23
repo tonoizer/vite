@@ -5,7 +5,12 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { ModuleFederationOptions } from '../src/utils/normalizeModuleFederationOptions';
 import { isRollupChunk } from './helpers/assertions';
 import { buildFixture, FIXTURES } from './helpers/build';
-import { findChunk, getAllChunkCode, parseManifest } from './helpers/matchers';
+import {
+  findChunk,
+  findSharedImportMapChunk,
+  getAllChunkCode,
+  parseManifest,
+} from './helpers/matchers';
 
 const SHARED_BASE_MF_OPTIONS = {
   name: 'sharedRemote',
@@ -53,7 +58,7 @@ describe('shared dependencies', () => {
         shared: { 'mock-shared-dep': { singleton: true } },
       },
     });
-    const localSharedImportMap = findChunk(output, 'localSharedImportMap');
+    const localSharedImportMap = findSharedImportMapChunk(output);
     expect(localSharedImportMap).toBeDefined();
     // Vite minifies `true` to `!0`, so match either form
     expect(localSharedImportMap!.code).toContain('singleton: true');
@@ -67,7 +72,7 @@ describe('shared dependencies', () => {
         shared: { 'mock-shared-dep': { requiredVersion: '^2.0.0' } },
       },
     });
-    const localSharedImportMap = findChunk(output, 'localSharedImportMap');
+    const localSharedImportMap = findSharedImportMapChunk(output);
     expect(localSharedImportMap).toBeDefined();
     expect(localSharedImportMap!.code).toContain('^2.0.0');
   });
@@ -80,7 +85,7 @@ describe('shared dependencies', () => {
         shared: { 'mock-shared-dep': { import: false } },
       },
     });
-    const localSharedImportMap = findChunk(output, 'localSharedImportMap');
+    const localSharedImportMap = findSharedImportMapChunk(output);
     expect(localSharedImportMap).toBeDefined();
     // virtualRemoteEntry.ts:52 — throw in importMap when import === false
     expect(localSharedImportMap!.code).toContain('must be provided by host');

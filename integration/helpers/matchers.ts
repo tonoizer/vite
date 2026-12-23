@@ -37,3 +37,10 @@ export function parseManifest(output: Rollup.RollupOutput): object | undefined {
   if (!asset) return undefined;
   return JSON.parse(asset.source as string);
 }
+
+/** The chunk that bundles the shared import map: normally the remote entry. */
+export function findSharedImportMapChunk(output: Rollup.RollupOutput) {
+  return output.output
+    .filter(isRollupChunk)
+    .find((chunk) => chunk.moduleIds.some((id) => id.includes('virtual:mf-localSharedImportMap:')));
+}

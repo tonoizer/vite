@@ -116,6 +116,11 @@ function renderChunk(
   return hook.call(context, code, chunks[fileName], outputOptions, { chunks });
 }
 
+// The import map's own dynamic imports are the providers get() loads.
+const importMapContext = {
+  getModuleInfo: () => ({ dynamicallyImportedIds: ['/root/src/GridPanel.jsx'] }),
+};
+
 describe('pluginLazyConsumeOnlyShares', () => {
   it('wraps the dynamic import of a chunk that needs a lazily reached consume-only share', () => {
     const chunks = createChunks();
@@ -151,7 +156,7 @@ describe('pluginLazyConsumeOnlyShares', () => {
     const chunks = createChunks();
     const code = `const __mfLazyShares = "__MF_LAZY_CONSUME_ONLY_SHARES__";\n`;
 
-    const result = renderChunk(chunks, 'assets/importMap-!~{001}~.js', code);
+    const result = renderChunk(chunks, 'assets/importMap-!~{001}~.js', code, importMapContext);
 
     expect(result?.code).toBe(`const __mfLazyShares = ["lodash-es"];\n`);
     expect(result?.code).not.toContain('__mfLoadLazyShares_remote');
@@ -163,12 +168,34 @@ describe('pluginLazyConsumeOnlyShares', () => {
     chunks['assets/importMap-!~{001}~.js'].dynamicImports = ['assets/GridPanel-!~{003}~.js'];
     const code = `const __mfLazyShares = "__MF_LAZY_CONSUME_ONLY_SHARES__";\nconst get = () => import("./GridPanel-!~{003}~.js");\n`;
 
-    const result = renderChunk(chunks, 'assets/importMap-!~{001}~.js', code);
+    const result = renderChunk(chunks, 'assets/importMap-!~{001}~.js', code, importMapContext);
 
     expect(result?.code).toBe(
       `const __mfLazyShares = ["lodash-es"];\nconst get = () => import("./GridPanel-!~{003}~.js");\n`
     );
     expect(result?.code).not.toContain('__mfLoadLazyShares_remote');
+  });
+
+  it('wraps other dynamic imports of the chunk that holds the import map', () => {
+    const chunks = createChunks();
+    chunks['assets/importMap-!~{001}~.js'].dynamicImports = [
+      'assets/GridPanel-!~{003}~.js',
+      'assets/Other-!~{004}~.js',
+    ];
+    const other = chunk('assets/Other-!~{004}~.js', { moduleIds: ['/x.js', wrapper('lodash-es')] });
+    const code = `const a = () => import("./GridPanel-!~{003}~.js");\nconst b = () => import("./Other-!~{004}~.js");\n`;
+
+    const result = renderChunk(
+      { ...chunks, 'assets/Other-!~{004}~.js': other },
+      'assets/importMap-!~{001}~.js',
+      code,
+      importMapContext
+    );
+
+    expect(result?.code).toContain('const a = () => import(');
+    expect(result?.code).toContain(
+      'const b = () => __mfLoadLazyShares_remote(["lodash-es"]).then('
+    );
   });
 
   it('keeps shares that an entry or an expose reaches statically out of the lazy list', () => {

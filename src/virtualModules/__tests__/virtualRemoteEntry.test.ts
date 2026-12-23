@@ -2772,7 +2772,7 @@ describe('virtualRemoteEntry', () => {
     expect(code).toContain('.catch((e) => { localSharedImportMapPromise = undefined; throw e; })');
   });
 
-  it('loads local shared state lazily and bundles the exposes map into remoteEntry', async () => {
+  it('bundles the shared import map and the exposes map into remoteEntry', async () => {
     const mod = await import('../virtualRemoteEntry');
 
     const code = mod.generateRemoteEntry(
@@ -2790,9 +2790,10 @@ describe('virtualRemoteEntry', () => {
     );
 
     expect(code).toMatch(
-      /localSharedImportMapPromise = retrySharedInit\(\(\) => import\("virtual:mf-localSharedImportMap:__mfe_internal__host__mf_owner__\d+"\)\)/
+      /shareBatches as __mfShareBatches\} from "virtual:mf-localSharedImportMap:__mfe_internal__host__mf_owner__\d+"/
     );
-    // The exposes map holds only dynamic imports, so a static import adds no
+    expect(code).not.toContain('import("virtual:mf-localSharedImportMap');
+    // Both maps hold only dynamic imports, so a static import adds no
     // payload to the entry and saves consumers a serial request (#1292).
     expect(code).toContain('import __mfExposesMap from "virtual:exposes"');
     expect(code).not.toContain('import("virtual:exposes")');
@@ -3202,7 +3203,9 @@ describe('virtualRemoteEntry', () => {
 
     const code = mod.generateHostAutoInitCode('"virtual:remoteEntry"', 'build');
 
-    expect(code).toContain(
+    // Importing the map itself would split it out of the remote entry.
+    expect(code).toContain('const {usedShared, shareBatches} = remoteEntry.__mfSharedImportMap');
+    expect(mod.generateHostAutoInitCode('"virtual:remoteEntry"', 'serve')).toContain(
       'const {usedShared, shareBatches} = await import("virtual:mf-localSharedImportMap:__mfe_internal__host")'
     );
     // The map is generated after the build has resolved every share, hostInit before (#1630).

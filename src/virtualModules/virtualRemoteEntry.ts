@@ -106,6 +106,26 @@ export function getResolvedLocalSharedImportMapId(options?: NormalizedModuleFede
   return `\0${getLocalSharedImportMapPath(options)}`;
 }
 
+/**
+ * Whether a build puts the shared import map inside the remote entry. The map
+ * only holds metadata and dynamic imports, and every container needs it as soon
+ * as its entry runs, so a chunk of its own is one more serial request. Host init
+ * and the pending shares then read it from the entry: importing the map itself
+ * would split it out again. Eager and tree-shaken shares keep the separate
+ * chunk, because their map imports provider code.
+ */
+function isSharedImportMapInRemoteEntry(
+  options: NormalizedModuleFederationOptions,
+  command: string
+): boolean {
+  return (
+    command === 'build' &&
+    !Object.values(options.shared ?? {}).some(
+      (share) => share?.shareConfig.eager || share?.shareConfig.treeShaking
+    )
+  );
+}
+
 const localSharedImportMapInvalidators = new WeakMap<
   NormalizedModuleFederationOptions,
   () => void
@@ -1569,6 +1589,7 @@ export function generateRemoteEntry(
     (share) => !!share?.shareConfig.treeShaking
   );
   const hasMultipleShareScopes = Array.isArray(options.shareScope);
+  const inlineSharedImportMap = isSharedImportMapInRemoteEntry(options, command);
   const guardHostAutoInit =
     command === 'build' && isRemoteContainer(options) && hasRemotes(options);
   const materializedShareBatches = toSafeJsLiteral(getShareBatches(options, false));
@@ -1648,6 +1669,12 @@ export function generateRemoteEntry(
     .map((item) => item[1])
     .join('\n')}
   import __mfExposesMap from "${virtualExposesId}"
+  ${
+    inlineSharedImportMap
+      ? `import {usedShared as __mfUsedShared, usedRemotes as __mfUsedRemotes, shareBatches as __mfShareBatches} from "${getLocalSharedImportMapPath(options)}"
+  export const __mfSharedImportMap = {usedShared: __mfUsedShared, usedRemotes: __mfUsedRemotes, shareBatches: __mfShareBatches};`
+      : ''
+  }
   const __mfModuleUrl = import.meta.url;
   ${
     command === 'build'
@@ -1695,7 +1722,7 @@ export function generateRemoteEntry(
   )}
   const mfName = ${toSafeJsLiteral(options.name)}
   const __mfMaterializedShareBatches = ${materializedShareBatches}
-  let localSharedImportMapPromise
+  ${inlineSharedImportMap ? '' : 'let localSharedImportMapPromise'}
   let __mfLateBridgeShared
   const shouldRetrySharedInitError = ${command !== 'build'} && ((error) => {
     const message = String((error && error.message) || error || '');
@@ -1720,12 +1747,16 @@ export function generateRemoteEntry(
   ${needsSharedProviderSelectionHelper ? sharedProviderSelectionHelperCode : ''}
   ${needsSharedProviderSelectionHelper ? externalSharedProviderSelectionHelperCode : ''}
 
-  async function getLocalSharedImportMap() {
+  ${
+    inlineSharedImportMap
+      ? 'const getLocalSharedImportMap = () => __mfSharedImportMap;'
+      : `async function getLocalSharedImportMap() {
     if (!localSharedImportMapPromise) {
       localSharedImportMapPromise = retrySharedInit(() => import("${getLocalSharedImportMapPath(options)}"))
         .catch((e) => { localSharedImportMapPromise = undefined; throw e; });
     }
     return localSharedImportMapPromise
+  }`
   }
 
   async function getExposesMap() {
@@ -2868,7 +2899,11 @@ export function generateHostAutoInitCode(
           ${generateHostAutoInitSharedCacheSeedCode(_command, options)}
           const remoteEntry = await import(${remoteEntryImport});
           const runtime = await remoteEntry.init();
-          const {usedShared, shareBatches} = await import("${getLocalSharedImportMapPath(options)}");
+          const {usedShared, shareBatches} = ${
+            isSharedImportMapInRemoteEntry(resolvedOptions, _command)
+              ? 'remoteEntry.__mfSharedImportMap'
+              : `await import("${getLocalSharedImportMapPath(options)}")`
+          };
           ${normalizeRuntimeShareCode}
           ${
             shouldPreloadShares
@@ -3139,7 +3174,13 @@ export function generatePendingSharesCode(
       if (__mfPendingShareImports.length === 0) return;
       const __mfRendererShare = ${toSafeJsLiteral(REACT_DOM_CLIENT_SHARE)};
       const __mfRendererParent = ${toSafeJsLiteral(getPackageName(REACT_DOM_CLIENT_SHARE))};
-      const {usedShared} = await import("${getLocalSharedImportMapPath(options)}");
+      const {usedShared} = ${
+        isSharedImportMapInRemoteEntry(resolvedOptions, command)
+          ? `(await import(${toSafeJsLiteral(
+              getHostAutoInitState(resolvedOptions).remoteEntryId
+            )})).__mfSharedImportMap`
+          : `await import("${getLocalSharedImportMapPath(options)}")`
+      };
       await Promise.all(__mfPendingShareImports.map(async ([pkg, load]) => {
         const exactShare = usedShared[pkg];
         const share = exactShare ?? (pkg === __mfRendererShare ? usedShared[__mfRendererParent] : undefined);

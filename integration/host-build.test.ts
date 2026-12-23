@@ -4,7 +4,13 @@ import { version as viteVersion } from 'vite';
 import { describe, expect, it } from 'vitest';
 import type { ModuleFederationOptions } from '../src/utils/normalizeModuleFederationOptions';
 import { buildFixture, FIXTURES } from './helpers/build';
-import { findChunk, getAllChunkCode, getChunkNames, getHtmlAsset } from './helpers/matchers';
+import {
+  findChunk,
+  findSharedImportMapChunk,
+  getAllChunkCode,
+  getChunkNames,
+  getHtmlAsset,
+} from './helpers/matchers';
 
 const HOST_BASE_MF_OPTIONS = {
   name: 'hostApp',
@@ -297,7 +303,7 @@ describe('host build', () => {
       (item) => item.type === 'asset' && item.fileName.includes('mf-entry-bootstrap')
     );
     const bootstrapCode = (bootstrapAsset as unknown as { source: string }).source;
-    const localSharedImportMap = findChunk(output, 'localSharedImportMap');
+    const localSharedImportMap = findSharedImportMapChunk(output);
 
     expect(bootstrapCode).toContain(
       'import(/* @vite-ignore */ __mfRemoteEntryPrefetchUrl).catch(() => {});'
@@ -339,7 +345,7 @@ describe('host build', () => {
     const allCode = getAllChunkCode(output);
     expect(allCode).toContain('loadRemote');
     expect(allCode).toContain('remote1/Module');
-    const localSharedImportMap = findChunk(output, 'localSharedImportMap');
+    const localSharedImportMap = findSharedImportMapChunk(output);
     expect(localSharedImportMap).toBeDefined();
     expect(localSharedImportMap!.code).toMatch(
       /name: "__mfe_internal__hostApp__mf_owner__\d+__remote1"/

@@ -38,10 +38,12 @@ describe.runIf(Number(viteVersion.split('.')[0]) >= 8)(
   'client build of an app that shares plugins with its ssr environment',
   () => {
     it('warms the remote entry init chunks', async () => {
-      const client = await buildClientOfSharedPluginsApp('basic-remote', {
+      const client = await buildClientOfSharedPluginsApp('shared-remote', {
         name: 'basicRemote',
         filename: 'remoteEntry.js',
-        exposes: { './exposed': resolve(FIXTURES, 'basic-remote', 'exposed-module.js') },
+        exposes: { './exposed': resolve(FIXTURES, 'shared-remote', 'exposed-module.js') },
+        // An eager share keeps the shared import map in a chunk of its own.
+        shared: { 'mock-shared-dep': { eager: true } },
       });
 
       expect(findChunk(client, 'remoteEntry')?.code).toContain('__mfWarmupPath');

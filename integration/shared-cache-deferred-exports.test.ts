@@ -69,11 +69,17 @@ async function importTestRemote(exposesSource: string): Promise<GeneratedRemoteM
   const exposesImport = remoteGenerated.match(
     /import __mfExposesMap from "(virtual:mf-exposes:[^"]+)"/
   )?.[1];
+  const sharedMapImport = remoteGenerated.match(/"(virtual:mf-localSharedImportMap:[^"]+)"/)?.[1];
+  if (!sharedMapImport) throw new Error('generated remote entry did not import its shared map');
+  const sharedMapStub = dataUrl(
+    'export const usedShared = {}, usedRemotes = [], shareBatches = [];'
+  );
   if (!exposesImport) throw new Error('generated remote entry did not import its exposes module');
 
   return (await import(
     dataUrl(
       remoteGenerated
+        .replace(JSON.stringify(sharedMapImport), JSON.stringify(sharedMapStub))
         .replace('from "@module-federation/runtime"', `from ${JSON.stringify(runtimeStub)}`)
         .replace(
           `import __mfExposesMap from ${JSON.stringify(exposesImport)}`,

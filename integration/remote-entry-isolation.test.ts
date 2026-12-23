@@ -3,7 +3,12 @@ import { describe, expect, it } from 'vitest';
 import type { ModuleFederationOptions } from '../src/utils/normalizeModuleFederationOptions';
 import { buildFixture, FIXTURES } from './helpers/build';
 import { isRollupChunk } from './helpers/assertions';
-import { findChunk, getAllChunkCode, getChunkNames } from './helpers/matchers';
+import {
+  findChunk,
+  findSharedImportMapChunk,
+  getAllChunkCode,
+  getChunkNames,
+} from './helpers/matchers';
 
 const ISOLATION_MF_OPTIONS = {
   name: 'scheduler',
@@ -29,7 +34,7 @@ describe('remote entry isolation', () => {
       .filter(isRollupChunk)
       .find((chunk) => /(?:const|var) mfName\s*=\s*["']scheduler["']/.test(chunk.code));
     const hostInit = findChunk(output, 'hostInit');
-    const localSharedImportMap = findChunk(output, 'localSharedImportMap');
+    const localSharedImportMap = findSharedImportMapChunk(output);
     const allCode = getAllChunkCode(output);
 
     expect(remoteEntry).toBeDefined();
@@ -42,27 +47,23 @@ describe('remote entry isolation', () => {
 
     const chunkNames = getChunkNames(output);
     expect(chunkNames.some((name) => name.includes('__loadShare__'))).toBe(true);
-    expect(chunkNames.some((name) => name.includes('localSharedImportMap'))).toBe(true);
+    // So does the shared import map.
+    expect(chunkNames.some((name) => name.includes('localSharedImportMap'))).toBe(false);
+    expect(localSharedImportMap!.fileName).toBe(remoteEntryImpl!.fileName);
 
-    expect(allCode).toContain('localSharedImportMap');
     expect(remoteEntry!.code).not.toContain('__vite__mapDeps');
     expect(remoteEntry!.code).not.toMatch(
       /import\s*\{\s*_ as \w+\s*\}\s*from\s*["']\.\/assets\/.*TreeLoader/
     );
     expect(remoteEntry!.code).not.toMatch(/import\s*["']\.\/assets\/.*__loadShare__/);
-    expect(remoteEntry!.code).not.toMatch(/import\s*["']\.\/assets\/.*localSharedImportMap/);
     expect(remoteEntryImpl!.code).toMatch(/(?:const|var) mfName\s*=\s*["']scheduler["']/);
     expect(remoteEntryImpl!.code).toMatch(/name:\s*mfName/);
     expect(allCode).toContain('__mfe_internal__scheduler');
     expect(localSharedImportMap!.code).toMatch(/from:\s*["']scheduler["']/);
 
-    expect(localSharedImportMap!.code).not.toContain('__vite__mapDeps');
-    expect(localSharedImportMap!.code).not.toContain('remoteEntry.js');
-    expect(localSharedImportMap!.code).not.toMatch(/import\s*["']\.\/.*__loadShare__/);
-
     expect(hostInit!.code).not.toContain('__loadShare__');
     expect(hostInit!.code).not.toContain('__vite__mapDeps');
-    expect(hostInit!.code).toContain('localSharedImportMap');
+    expect(hostInit!.code).toContain('__mfSharedImportMap');
     expect(hostInit!.code).toContain('__mf_module_cache__');
     expect(hostInit!.code).not.toContain('virtual:mf-exposes');
   });
