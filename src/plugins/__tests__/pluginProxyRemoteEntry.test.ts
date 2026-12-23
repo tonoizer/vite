@@ -21,6 +21,43 @@ import type { ParseCompletion } from '../pluginModuleParseEnd';
 import pluginProxyRemoteEntry from '../pluginProxyRemoteEntry';
 
 describe('pluginProxyRemoteEntry', () => {
+  it('scans the bundle for expose CSS only when the exposes map places it', async () => {
+    const scans = async (overrides: object) => {
+      const plugin = pluginProxyRemoteEntry({
+        options: normalizeModuleFederationOptions({ name: 'remote', dts: false, ...overrides }),
+        remoteEntryId: 'virtual:remote-entry',
+        virtualExposesId: 'virtual:exposes',
+      });
+      callHook(
+        plugin.config,
+        {} as ConfigPluginContext,
+        { root: '/' },
+        { command: 'build', mode: 'production' }
+      );
+      callHook(
+        plugin.configResolved,
+        {} as MinimalPluginContextWithoutEnvironment,
+        { root: '/', base: '/', plugins: [] } as unknown as ResolvedConfig
+      );
+      const ownKeys = vi.fn(Reflect.ownKeys);
+      await callHook(
+        plugin.generateBundle,
+        {} as Rollup.PluginContext,
+        {} as Rollup.NormalizedOutputOptions,
+        new Proxy({}, { ownKeys }),
+        false
+      );
+      return ownKeys.mock.calls.length;
+    };
+    const card = './src/Card.js';
+
+    expect(await scans({ exposes: { './Card': card } })).toBe(0);
+    expect(await scans({ exposes: { './Card': card }, bundleAllCSS: true })).toBeGreaterThan(0);
+    expect(
+      await scans({ exposes: { './Card': { import: card, cssInjection: 'manual' } } })
+    ).toBeGreaterThan(0);
+  });
+
   it.each([
     ['a package root', '.', true, true, false],
     ['a nested root without a leaf manifest', 'app', true, false, false],

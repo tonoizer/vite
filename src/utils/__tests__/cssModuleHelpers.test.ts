@@ -1,3 +1,4 @@
+import { resolve } from 'node:path';
 import type { OutputAsset, OutputChunk } from 'rollup';
 import type { OutputBundleItem, PreloadMap } from '../cssModuleHelpers';
 import {
@@ -5,6 +6,7 @@ import {
   buildFileToShareKeyMap,
   collectCssAssets,
   createEmptyAssetMap,
+  createExposeMatcher,
   deduplicateAssets,
   isCSSFile,
   processModuleAssets,
@@ -466,5 +468,13 @@ describe('cssModuleHelpers', () => {
 
       expect(options.bundleAllCSS).toBe(true);
     });
+  });
+});
+
+describe('createExposeMatcher', () => {
+  it('resolves imports from the root and keeps the first of two equal paths', () => {
+    const match = createExposeMatcher(['./src/a.js', 'src/a.js'], '/root');
+    expect(match(resolve('/root/src/a.js'))).toBe('./src/a.js');
+    expect(match(resolve('/root/src/b.js'))).toBeUndefined();
   });
 });

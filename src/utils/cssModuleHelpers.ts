@@ -207,6 +207,16 @@ const analyzeChunkAssets = (
   };
 };
 
+/** Matches a module path to the expose import it resolves from; the first of two equal paths wins. */
+export const createExposeMatcher = (exposeImports: string[], root: string) => {
+  const importByPath = new Map<string, string>();
+  for (const exposeImport of exposeImports) {
+    const exposePath = path.resolve(root, exposeImport);
+    if (!importByPath.has(exposePath)) importByPath.set(exposePath, exposeImport);
+  }
+  return (modulePath: string) => importByPath.get(modulePath);
+};
+
 /**
  * Processes module assets and tracks them in the files map
  * @param bundle - The Rollup output bundle

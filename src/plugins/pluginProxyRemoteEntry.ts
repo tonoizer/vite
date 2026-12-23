@@ -11,6 +11,7 @@ import {
   collectCssAssets,
   collectStaticChunks,
   createEmptyAssetMap,
+  createExposeMatcher,
   processModuleAssets,
 } from '../utils/cssModuleHelpers';
 import { mapCodeToCodeWithSourcemap } from '../utils/mapCodeToCodeWithSourcemap';
@@ -29,6 +30,7 @@ import {
   generateHostAutoInitCode,
   generateRemoteEntry,
   getExposesCssMapPlaceholder,
+  needsExposesCssMap,
 } from '../virtualModules';
 import { FEDERATION_ID_RE } from '../virtualModules/shareTags';
 import { isOwnedHostAutoInitId } from '../virtualModules/virtualRemoteEntry';
@@ -323,7 +325,8 @@ export default function ({
     generateBundle: {
       order: 'post',
       handler(_, bundle) {
-        if (_command !== 'build') return;
+        // Without a CSS map to fill or a preload to drop, the scan below has no reader.
+        if (_command !== 'build' || !needsExposesCssMap(options)) return;
 
         const filesMap: Record<
           string,
@@ -338,14 +341,10 @@ export default function ({
         processModuleAssets(
           bundle,
           filesMap,
-          (modulePath) => {
-            const matchedExpose = exposeEntries.find(([_, exposeOptions]) => {
-              const exposePath = path.resolve(root, exposeOptions.import);
-              return modulePath === exposePath;
-            });
-
-            return matchedExpose?.[1].import;
-          },
+          createExposeMatcher(
+            exposeEntries.map(([, expose]) => expose.import),
+            root
+          ),
           { root, stripKnownJsExtensions: true }
         );
 

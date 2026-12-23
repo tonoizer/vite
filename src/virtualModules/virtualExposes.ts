@@ -9,6 +9,16 @@ export function getExposesCssMapPlaceholder() {
   return EXPOSES_CSS_MAP_PLACEHOLDER;
 }
 
+/** Whether the exposes map places CSS itself. Otherwise Vite's preload helper loads it. */
+export function needsExposesCssMap(
+  options: Pick<NormalizedModuleFederationOptions, 'bundleAllCSS' | 'exposes'>
+): boolean {
+  return (
+    options.bundleAllCSS ||
+    Object.values(options.exposes).some(({ cssInjection }) => cssInjection === 'manual')
+  );
+}
+
 export function getVirtualExposesId(
   options: Pick<NormalizedModuleFederationOptions, 'internalName' | 'filename'>
 ) {
@@ -24,7 +34,7 @@ export function generateExposes(
   const manualCssExposes = Object.keys(options.exposes).filter(
     (key) => options.exposes[key].cssInjection === 'manual'
   );
-  const needsCssInjection = options.bundleAllCSS || manualCssExposes.length > 0;
+  const needsCssInjection = needsExposesCssMap(options);
   return `
     const exposeLoadPromises = new Map();
 

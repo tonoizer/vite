@@ -78,7 +78,7 @@ export {
   setTreeShakingBuildMode,
 } from '../utils/treeShaking';
 
-export { generateExposes, getExposesCssMapPlaceholder } from './virtualExposes';
+export { generateExposes, getExposesCssMapPlaceholder, needsExposesCssMap } from './virtualExposes';
 
 export { setSsrRemotes } from './virtualRuntimeInitStatus';
 

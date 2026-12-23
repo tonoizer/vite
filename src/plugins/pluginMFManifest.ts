@@ -32,6 +32,7 @@ import {
   type OutputBundleItem,
   type OutputChunkWithViteMetadata,
   type PreloadMap,
+  createExposeMatcher,
   processModuleAssets,
 } from '../utils/cssModuleHelpers';
 import { resolvePublicPath } from '../utils/pathNormalization';
@@ -462,17 +463,10 @@ const Manifest = (providedOptions?: NormalizedModuleFederationOptions): Plugin[]
           );
 
           // Process exposed modules
-          processModuleAssets(
-            bundle,
-            filesMap,
-            (modulePath) => {
-              return exposesModules.find((exposeModule) => {
-                const exposePath = path.resolve(root, exposeModule);
-                return modulePath === exposePath;
-              });
-            },
-            { root, stripKnownJsExtensions: true }
-          );
+          processModuleAssets(bundle, filesMap, createExposeMatcher(exposesModules, root), {
+            root,
+            stripKnownJsExtensions: true,
+          });
           expandExposeAssets(filesMap, exposesModules, bundle, foundRemoteEntryFile, mfOptions);
 
           // Process shared modules
