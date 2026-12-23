@@ -218,6 +218,37 @@ export const createExposeMatcher = (exposeImports: string[], root: string) => {
 };
 
 /**
+ * Serializes the expose -> CSS map as a JavaScript expression. Under `bundleAllCSS`
+ * every list ends with the same files, so they are written once: repeating them grows
+ * the remote entry with the square of the number of exposes.
+ */
+export const serializeCssMap = (
+  cssByExpose: Record<string, string[]>,
+  commonCss: string[]
+): string => {
+  const literal = JSON.stringify(cssByExpose);
+  if (commonCss.length === 0) return literal;
+
+  const entries = Object.entries(cssByExpose).map(([expose, css]) => {
+    const own = css.slice(0, Math.max(0, css.length - commonCss.length));
+    // Files an expose lists first can be common ones too, so its own part may be longer.
+    for (let length = own.length; length <= css.length; length++) {
+      const candidate = css.slice(0, length);
+      const expanded = [...new Set([...candidate, ...commonCss])];
+      if (expanded.length === css.length && expanded.every((file, index) => file === css[index])) {
+        return `${JSON.stringify(expose)}:withCommon(${candidate.map((file) => JSON.stringify(file)).join()})`;
+      }
+    }
+    return `${JSON.stringify(expose)}:${JSON.stringify(css)}`;
+  });
+  const shared =
+    `((common)=>{const withCommon=(...own)=>[...new Set([...own,...common])];` +
+    `return{${entries.join()}}})(${JSON.stringify(commonCss)})`;
+  // Compression removes most of a short repetition, so a small map stays a plain literal.
+  return shared.length + 1024 < literal.length ? shared : literal;
+};
+
+/**
  * Processes module assets and tracks them in the files map
  * @param bundle - The Rollup output bundle
  * @param filesMap - The preload map to populate

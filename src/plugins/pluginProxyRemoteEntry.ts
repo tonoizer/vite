@@ -13,6 +13,7 @@ import {
   createEmptyAssetMap,
   createExposeMatcher,
   processModuleAssets,
+  serializeCssMap,
 } from '../utils/cssModuleHelpers';
 import { mapCodeToCodeWithSourcemap } from '../utils/mapCodeToCodeWithSourcemap';
 import {
@@ -399,8 +400,12 @@ export default function ({
             {}
           );
 
+          const cssMapCode = serializeCssMap(
+            cssAssetMap,
+            [...allCssAssets].map((cssAsset) => ensureRelativeImportPath(file.fileName, cssAsset))
+          );
           for (const placeholderPattern of placeholderPatterns) {
-            file.code = file.code.replace(placeholderPattern, JSON.stringify(cssAssetMap));
+            file.code = file.code.replace(placeholderPattern, () => cssMapCode);
           }
         }
       },

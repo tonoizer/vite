@@ -10,6 +10,7 @@ import {
   deduplicateAssets,
   isCSSFile,
   processModuleAssets,
+  serializeCssMap,
   trackAsset,
 } from '../cssModuleHelpers';
 import { normalizeModuleFederationOptions } from '../normalizeModuleFederationOptions';
@@ -476,5 +477,28 @@ describe('createExposeMatcher', () => {
     const match = createExposeMatcher(['./src/a.js', 'src/a.js'], '/root');
     expect(match(resolve('/root/src/a.js'))).toBe('./src/a.js');
     expect(match(resolve('/root/src/b.js'))).toBeUndefined();
+  });
+});
+
+describe('serializeCssMap', () => {
+  const evaluate = (code: string) => new Function(`return ${code}`)();
+  const common = Array.from({ length: 30 }, (_, index) => `./assets/component-${index}.css`);
+
+  it('writes files every expose loads once and keeps the order of each expose', () => {
+    const map = Object.fromEntries([
+      ...common.map((file, index) => [`./C${index}`, [...new Set([file, ...common])]]),
+      ['./own', ['./assets/own.css', ...common]],
+      ['./extra', [...common, './assets/late.css']],
+      ['./unmatched', []],
+    ]);
+    const code = serializeCssMap(map, common);
+    expect(evaluate(code)).toEqual(map);
+    expect(code.length).toBeLessThan(JSON.stringify(map).length / 5);
+  });
+
+  it('keeps a plain literal when there is little to share', () => {
+    const map = { './a': ['./a.css', './b.css'], './b': ['./b.css', './a.css'] };
+    expect(serializeCssMap(map, ['./a.css', './b.css'])).toBe(JSON.stringify(map));
+    expect(serializeCssMap(map, [])).toBe(JSON.stringify(map));
   });
 });
