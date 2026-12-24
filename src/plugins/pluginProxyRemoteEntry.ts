@@ -324,6 +324,12 @@ export default function ({
       order: 'post',
       handler(_, bundle) {
         if (_command !== 'build') return;
+        // Vite's preload helper loads the CSS then, so nothing reads the scan below.
+        if (
+          !options.bundleAllCSS &&
+          !Object.values(options.exposes).some((expose) => expose.cssInjection === 'manual')
+        )
+          return;
 
         const filesMap: Record<
           string,
