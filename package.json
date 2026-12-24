@@ -84,7 +84,6 @@
   "devDependencies": {
     "@playwright/test": "1.62.0",
     "@types/node": "26.1.2",
-    "fast-check": "5.0.1",
     "husky": "9.1.7",
     "mock-shared-dep": "workspace:*",
     "oxfmt": "0.61.0",
