@@ -921,7 +921,18 @@ function getNamedExportsViaRegex(
     'gu'
   );
   while ((match = exportKeywordRegex.exec(source)) !== null) {
-    if (recognizedExportStarts.has(match.index)) continue;
+    if (recognizedExportStarts.has(match.index)) {
+      // The lexer can expose text at the start of a regex after a block or
+      // just inside a JSX tag. Neither slash nor > can precede a declaration
+      // on the same line. Let the wrapper re-export the actual module instead.
+      let prev = match.index - 1;
+      while (prev >= 0 && /[^\S\r\n\u2028\u2029]/.test(source[prev])) prev--;
+      if (source[prev] === '/' || source[prev] === '>') {
+        scanState.complete = false;
+        break;
+      }
+      continue;
+    }
     // A member named `export` is not an export declaration.
     if (!isKeywordAt(source, match.index, codePositions, topLevel)) continue;
 
@@ -1064,16 +1075,21 @@ export function getSharedNamedExports(
   return getPackageNamedExports(pkg, exportConditions, resolveExtensions);
 }
 
-export function getLocalProviderImportPath(pkg: string): string | undefined {
+export function getLocalProviderImportPath(
+  pkg: string,
+  exportConditions = workspaceEntryConditions
+): string | undefined {
   try {
     const resolved = resolveWorkspaceEsmEntry(
       pkg,
-      resolveModulePath(pkg, path.join(getPackageDetectionCwd(), 'package.json'))
+      resolveModulePath(pkg, path.join(getPackageDetectionCwd(), 'package.json')),
+      undefined,
+      exportConditions
     );
     return isWorkspaceFilePath(resolved) ? resolved : undefined;
   } catch {
     const resolved = getInstalledPackageEntry(pkg, {
-      conditions: workspaceEntryConditions,
+      conditions: exportConditions,
       resolveSubpathWithRequire: false,
     });
     return isWorkspaceFilePath(resolved) ? resolved : undefined;
@@ -1117,12 +1133,13 @@ function isWorkspaceFilePath(resolved: string | undefined): resolved is string {
 function resolveWorkspaceEsmEntry(
   pkg: string,
   resolved: string,
-  cwd = getPackageDetectionCwd()
+  cwd = getPackageDetectionCwd(),
+  exportConditions = workspaceEntryConditions
 ): string {
   if (!isWorkspaceFilePath(resolved)) return resolved;
   const esmEntry = getInstalledPackageEntry(pkg, {
     cwd,
-    conditions: workspaceEntryConditions,
+    conditions: exportConditions,
     resolveSubpathWithRequire: false,
   });
   if (esmEntry && isWorkspaceFilePath(esmEntry)) return esmEntry;
@@ -1343,12 +1360,17 @@ function computeSharedSingletonConsumedByPeer(
   });
 }
 
-function tryResolveImportFromPackageRoot(pkg: string, root: string): string | undefined {
+function tryResolveImportFromPackageRoot(
+  pkg: string,
+  root: string,
+  exportConditions: string[]
+): string | undefined {
   try {
     return resolveWorkspaceEsmEntry(
       pkg,
       resolveModulePath(pkg, path.join(root, 'package.json')),
-      root
+      root,
+      exportConditions
     );
   } catch {
     return undefined;
@@ -1369,40 +1391,45 @@ export function resetConcreteSharedImportSourceCache() {
 
 export function getConcreteSharedImportSource(
   pkg: string,
-  shareItem?: ShareItem
+  shareItem?: ShareItem,
+  exportConditions = workspaceEntryConditions
 ): string | undefined {
   const configuredImport = shareItem?.shareConfig.import;
   if (typeof configuredImport === 'string') return configuredImport;
 
   const projectRoot = getPackageDetectionCwd();
-  const cacheKey = JSON.stringify([projectRoot, pkg]);
+  const cacheKey = JSON.stringify([projectRoot, pkg, exportConditions]);
   if (concreteSharedImportSourceCache.has(cacheKey)) {
     return concreteSharedImportSourceCache.get(cacheKey);
   }
-  const resolved = resolveConcreteSharedImportSource(pkg, projectRoot);
+  const resolved = resolveConcreteSharedImportSource(pkg, projectRoot, exportConditions);
   concreteSharedImportSourceCache.set(cacheKey, resolved);
   return resolved;
 }
 
-function resolveConcreteSharedImportSource(pkg: string, projectRoot: string): string | undefined {
-  if (tryResolveImportFromPackageRoot(pkg, projectRoot)) {
+function resolveConcreteSharedImportSource(
+  pkg: string,
+  projectRoot: string,
+  exportConditions: string[]
+): string | undefined {
+  if (tryResolveImportFromPackageRoot(pkg, projectRoot, exportConditions)) {
     return undefined;
   }
 
   let currentDir = path.dirname(projectRoot);
   while (currentDir !== path.dirname(currentDir)) {
-    const resolved = tryResolveImportFromPackageRoot(pkg, currentDir);
+    const resolved = tryResolveImportFromPackageRoot(pkg, currentDir, exportConditions);
     if (resolved) return resolved;
     currentDir = path.dirname(currentDir);
   }
 
   return (
-    tryResolveImportFromPackageRoot(pkg, currentDir) ??
+    tryResolveImportFromPackageRoot(pkg, currentDir, exportConditions) ??
     // pnpm keeps a transitive dependency inside its parent's `node_modules`,
     // out of reach of every `require.resolve` above. The installed lookup
     // reaches it through the dependents that link it.
     getInstalledPackageEntry(pkg, {
-      conditions: workspaceEntryConditions,
+      conditions: exportConditions,
       resolveSubpathWithRequire: false,
     })
   );
@@ -1564,7 +1591,8 @@ export function hasTreeShakingSharedProvider(
 export function writeTreeShakingSharedProvider(
   pkg: string,
   shareItem: ShareItem | undefined,
-  options: NormalizedModuleFederationOptions
+  options: NormalizedModuleFederationOptions,
+  exportConditions?: string[]
 ): void {
   const { materializedTreeShakingProviders, treeShakingProviderCacheMap } =
     getSharedVirtualModuleState(options);
@@ -1603,7 +1631,7 @@ export function writeTreeShakingSharedProvider(
   // optimized entry, hoists them into one shared chunk, and the "optimized"
   // entry downloads the complete dependency graph.
   const optimizedImportSource = addTreeShakingGraphQuery(
-    getConcreteSharedImportSource(pkg, shareItem) || pkg,
+    getConcreteSharedImportSource(pkg, shareItem, exportConditions) || pkg,
     pkg
   );
   const namedExports = usedExports.filter((name) => name !== 'default');
@@ -1663,7 +1691,7 @@ export function writePreBuildLibPath(
   }
   preBuildShareItemMap[pkg] = shareItem;
   const importSource = getConcreteSharedImportSource(pkg, shareItem) || pkg;
-  writeTreeShakingSharedProvider(pkg, shareItem, options);
+  writeTreeShakingSharedProvider(pkg, shareItem, options, exportConditions);
   if (pkg === 'react/compiler-runtime') {
     const reactShareItem =
       shareItem ??
@@ -1796,9 +1824,13 @@ export function getPreBuildShareItem(
 export function getSharedImportSource(
   pkg: string,
   shareItem: ShareItem | undefined,
-  options: NormalizedModuleFederationOptions
+  options: NormalizedModuleFederationOptions,
+  exportConditions?: string[]
 ): string {
-  return getConcreteSharedImportSource(pkg, shareItem) || getPreBuildLibImportId(pkg, options);
+  return (
+    getConcreteSharedImportSource(pkg, shareItem, exportConditions) ||
+    getPreBuildLibImportId(pkg, options)
+  );
 }
 
 // *** __loadShare__
@@ -2151,6 +2183,7 @@ function generateDeferredHostProvidedExports(
     ? ''
     : `__mfSubscribeSharedCache(__mfModuleCache.share, ${cacheDescriptor}, (mod) => {
         exportModule = mod;
+        __mfPromiseState.missingShares?.delete(${escapeGeneratedStringLiteral(pkg)});
         __mfApplyHostProvidedExports(mod);
       });
       `;
@@ -2172,6 +2205,8 @@ function generateDeferredHostProvidedExports(
         }
       }).then(() => {
         if (exportModule === undefined) {
+          // get() can miss this rejection, since a settled load leaves pendingShareLoads. Keep the name for it.
+          (__mfPromiseState.missingShares ||= new Set()).add(${escapeGeneratedStringLiteral(pkg)});
           throw new Error("[Module Federation] Shared module ${pkg} was imported before federation bootstrap finished.");
         }
         __mfApplyHostProvidedExports(exportModule);
@@ -2408,10 +2443,14 @@ export function writeLoadShareModule(
   }
 
   // Normal path: package is installed locally, create full loadShare with prebuild fallback.
-  const concreteSharedImportSource = getConcreteSharedImportSource(pkg, shareItem);
+  const concreteSharedImportSource = getConcreteSharedImportSource(
+    pkg,
+    shareItem,
+    exportConditions
+  );
   const sharedImportSource = concreteSharedImportSource || getPreBuildLibImportId(pkg, options);
   const devImportSource = concreteSharedImportSource || pkg;
-  const localProviderPath = getLocalProviderImportPath(pkg);
+  const localProviderPath = getLocalProviderImportPath(pkg, exportConditions);
   const coherentLocalSource = concreteSharedImportSource || localProviderPath || devImportSource;
   const isWorkspacePackage =
     isWorkspacePackageEntry(pkg, localProviderPath) ||
