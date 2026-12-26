@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
 import { createFederationTest } from './helpers/federation';
 
-it('requests a manifest and its remote entry once, before host init', async () => {
+it('requests a manifest, its remote entry and a static expose once, before host init', async () => {
   const { app, open } = await createFederationTest();
   const remote = await app({
     fixture: 'basic-remote',
@@ -14,7 +14,7 @@ it('requests a manifest and its remote entry once, before host init', async () =
   const entry = `${remote.origin}/mf-manifest.json`;
   const remoteEntry = `${remote.origin}/remoteEntry.js`;
   const host = await app({
-    fixture: 'loaded-first-retry-host',
+    fixture: 'loaded-first-static-host',
     federation: {
       name: 'host',
       remotes: { remote1: { name: 'remote1', type: 'module', entry } },
@@ -22,19 +22,18 @@ it('requests a manifest and its remote entry once, before host init', async () =
   });
 
   const requests: string[] = [];
-  const { page, waitFor } = await open(host, async (page) => {
+  const { waitFor } = await open(host, async (page) => {
     page.on('request', (request) => requests.push(request.url()));
     const entryRequested = page.waitForRequest(remoteEntry, { timeout: 10_000 });
-    // Host init cannot run until the remote entry has been requested.
+    const exposeRequested = page.waitForRequest(/exposed-module/, { timeout: 10_000 });
+    // Host init cannot run until both have been requested.
     await page.route(/hostInit/, async (route) => {
-      await entryRequested;
+      await Promise.all([entryRequested, exposeRequested]);
       await route.continue();
     });
   });
-  await waitFor(() => 'loadRemote' in window);
-  expect(await page.evaluate(async () => (await (window as any).loadRemote()).REMOTE_NAME)).toBe(
-    'remoteApp'
-  );
+  await waitFor(() => document.body.textContent?.includes('remoteApp'));
   expect(requests.filter((url) => url === entry)).toHaveLength(1);
   expect(requests.filter((url) => url === remoteEntry)).toHaveLength(1);
+  expect(requests.filter((url) => url.includes('exposed-module'))).toHaveLength(1);
 }, 60_000);

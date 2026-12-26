@@ -718,13 +718,24 @@ for (const __mfRemoteEntryPrefetchUrl of __mfRemoteEntryPrefetchUrls) {
       ).length
         ? getRemoteEntryPreloadUrls(isSsr, true)
         : [];
+    // Exposes the host imports statically load right after init, so request their files as well.
+    const staticExposes = remoteSources.flatMap((remote) => {
+      const { registration } = getRuntimeRemote(remote, federationOptions);
+      return registration && manifestPrefetchUrls.includes(registration.entry)
+        ? registration.entry + remote.slice(registration.alias.length)
+        : [];
+    });
     const manifestPrefetchBlock = manifestPrefetchUrls.length
       ? `for (const url of ${JSON.stringify(manifestPrefetchUrls)}) {
   const request = fetch(url).catch(() => {});
   (__mfModuleCache.manifestRequests ||= {})[url] = request;
-  request.then((response) => response.clone().json()).then(({ metaData: { publicPath, remoteEntry } }) => {
+  request.then((response) => response.clone().json()).then(({ metaData: { publicPath, remoteEntry }, exposes = [] }) => {
     if (typeof publicPath !== "string" || remoteEntry.type !== "module" || remoteEntry.path) return;
     const base = publicPath === "auto" ? url.replace(/[^/]*([?#].*)?$/, "") : publicPath;
+    for (const { path, assets: { js, css } } of exposes)
+      if (${JSON.stringify(staticExposes)}.includes(url + path.slice(1)))
+        for (const file of [...js.sync, ...css.sync])
+          document.head.append(Object.assign(document.createElement("link"), file.endsWith(".css") ? { rel: "preload", as: "style" } : { rel: "modulepreload" }, { crossOrigin: "", href: base + file }));
     return import(/* @vite-ignore */ base + remoteEntry.name);
   }).catch(() => {});
 }`

@@ -192,7 +192,8 @@ export const processModuleAssets = (
     // Multiple matched modules in the same chunk otherwise repeat an identical static-graph walk.
     let analysis: ChunkAssetAnalysis | undefined;
 
-    for (const modulePath of Object.keys(fileData.modules)) {
+    // An expose the app also imports gets a chunk without modules that re-exports it.
+    for (const modulePath of [...Object.keys(fileData.modules), fileData.facadeModuleId ?? '']) {
       const matchKey = moduleMatcher(modulePath);
       if (!matchKey) continue;
 

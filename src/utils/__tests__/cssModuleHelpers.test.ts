@@ -166,6 +166,7 @@ describe('cssModuleHelpers', () => {
           dynamicImports: ['async.js'],
         },
         'async.js': createChunk('async.js'),
+        'facade.js': { ...createChunk('facade.js'), facadeModuleId: 'module2' },
       } satisfies OutputBundle;
 
       const filesMap = {};
@@ -179,7 +180,7 @@ describe('cssModuleHelpers', () => {
           css: { sync: [], async: [] },
         },
         module2: {
-          js: { sync: ['chunk.js'], async: ['async.js'] },
+          js: { sync: ['chunk.js', 'facade.js'], async: ['async.js'] },
           css: { sync: [], async: [] },
         },
       });
