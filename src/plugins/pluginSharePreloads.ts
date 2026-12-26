@@ -6,6 +6,7 @@ import {
   getNormalizeShareItem,
   type NormalizedModuleFederationOptions,
 } from '../utils/normalizeModuleFederationOptions';
+import { isRolldownRuntime } from '../utils/deferredPrebuildHelper';
 import { isServerBuildContext } from '../utils/remoteConsumerTarget';
 import { LOAD_SHARE_TAG, PREBUILD_TAG } from '../virtualModules/shareTags';
 import { getVirtualExposesId } from '../virtualModules/virtualExposes';
@@ -23,8 +24,10 @@ const isRemovedCssChunk = ({ moduleIds, modules }: Rollup.RenderedChunk) =>
 
 type RenderedChunks = Record<string, Rollup.RenderedChunk>;
 
-const isDeferredFallbackImport = (importer: string, imported: string) =>
-  importer.includes(LOAD_SHARE_TAG) && imported.includes(PREBUILD_TAG);
+// Share wrappers import a chunk with Rolldown's helpers only for one that generateBundle inlines.
+const isDeferredFallbackImport = (importer: string, imported: string, chunks: RenderedChunks) =>
+  importer.includes(LOAD_SHARE_TAG) &&
+  (imported.includes(PREBUILD_TAG) || chunks[imported]?.moduleIds.some(isRolldownRuntime));
 
 function getFinalStaticImports(chunks: RenderedChunks) {
   return Object.fromEntries(
@@ -37,7 +40,7 @@ function getFinalStaticImports(chunks: RenderedChunks) {
           fileName,
           modules,
           dynamicImports,
-          imports: imports.filter((imported) => !isDeferredFallbackImport(fileName, imported)),
+          imports: imports.filter((id) => !isDeferredFallbackImport(fileName, id, chunks)),
         },
       ])
   );

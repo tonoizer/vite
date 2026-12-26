@@ -4,6 +4,8 @@ import { LOAD_SHARE_TAG, PREBUILD_TAG } from '../virtualModules/shareTags';
 import { forEachAstNode, getModuleSource } from './importAnalysis';
 import type { CodeBundle } from './viteTypes';
 
+export const isRolldownRuntime = (id: string) => id.includes('rolldown/runtime.js');
+
 function isExportAllHelper(code: string, exportName: string): boolean {
   try {
     const ast = parseAst(code);
@@ -45,9 +47,13 @@ function isExportAllHelper(code: string, exportName: string): boolean {
  * recognized Rolldown helper; leave every other prebuild import untouched.
  */
 export function inlineDeferredPrebuildNamespaceHelper(bundle: CodeBundle): void {
+  const holdsHelpers = (file: string) => {
+    const chunk = bundle[file];
+    return chunk?.type === 'chunk' && Object.keys(chunk.modules ?? {}).some(isRolldownRuntime);
+  };
   for (const chunk of Object.values(bundle)) {
     if (chunk.type !== 'chunk' || !chunk.fileName.includes(LOAD_SHARE_TAG)) continue;
-    if (!chunk.imports?.some((imported) => imported.includes(PREBUILD_TAG))) continue;
+    if (!chunk.imports?.some(holdsHelpers)) continue;
 
     let ast: ReturnType<typeof parseAst>;
     try {
@@ -75,13 +81,12 @@ export function inlineDeferredPrebuildNamespaceHelper(bundle: CodeBundle): void 
       const exported = specifier?.type === 'ImportSpecifier' && specifier.imported;
       const target = bundle[targetName];
       if (
-        !source.includes(PREBUILD_TAG) ||
         node.specifiers.length !== 1 ||
         !exported ||
         exported.type !== 'Identifier' ||
         target?.type !== 'chunk' ||
-        !deferredSources.has(source) ||
-        !Object.keys(target.modules ?? {}).some((id) => id.includes('rolldown/runtime.js')) ||
+        (source.includes(PREBUILD_TAG) && !deferredSources.has(source)) ||
+        !holdsHelpers(targetName) ||
         !isExportAllHelper(target.code, exported.name)
       ) {
         retainedImports.add(targetName);

@@ -46,6 +46,14 @@ describe('deferred prebuild namespace helper', () => {
     expect(output[wrapperFile].imports).toEqual(['assets/other.js']);
   });
 
+  it('inlines the helper of a CommonJS fallback with a chunk of its own', () => {
+    const output = bundle('import{h}from"./vue.js";');
+    output[wrapperFile].imports = ['assets/vue.js'];
+    inlineDeferredPrebuildNamespaceHelper({ ...output, 'assets/vue.js': output[fallbackFile] });
+    expect(output[wrapperFile].code).not.toContain('import');
+    expect(output[wrapperFile].imports).toEqual([]);
+  });
+
   it('leaves eager fallbacks and unrecognized imports intact', () => {
     const eager = bundle(
       'import{h as makeNamespace}from"./remote__prebuild__vue.js";makeNamespace({});'
