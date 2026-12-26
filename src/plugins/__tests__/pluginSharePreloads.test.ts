@@ -217,8 +217,9 @@ describe('pluginSharePreloads', () => {
 
       const code = await renderExposes(entry, [
         chunk('assets/Card.js', { facadeModuleId: '/Card.js', imports: [wrapper] }),
-        chunk(wrapper, { imports: [fallback, 'assets/common.js'] }),
+        chunk(wrapper, { imports: [fallback, 'assets/cjs.js', 'assets/common.js'] }),
         chunk(fallback),
+        chunk('assets/cjs.js', { moduleIds: ['\0rolldown/runtime.js', '/vue.cjs'] }),
         chunk('assets/common.js'),
       ]);
 
