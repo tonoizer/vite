@@ -131,19 +131,28 @@ async function start(combination: Combination) {
   const isWorkspace = location === 'workspace';
   const path = base === '/app/' ? base : '/';
   const warnings: string[] = [];
-  const warn = (message: string) => void warnings.push(message);
+  let apps = 0;
+  const warn = (message: string) => {
+    // Rolldown logs this when our check for failed modules asks for a module that is still loading.
+    if (!message.includes('cycle loading')) warnings.push(message);
+  };
 
   const app = (
     federation: AppOptions['federation'],
     version: string,
     options: Partial<AppOptions>
-  ) =>
-    test[serve]({
+  ) => {
+    // All apps use one workspace package. Writing it again would disturb running dev servers.
+    const uiFiles =
+      isWorkspace && apps++
+        ? {}
+        : ui(name, isWorkspace ? '../packages' : 'node_modules', combination.subpaths);
+    return test[serve]({
       ...options,
       links: isWorkspace ? { ui: '../packages/ui' } : {},
       files: {
         ...store(name, version, format),
-        ...ui(name, isWorkspace ? '../packages' : 'node_modules', combination.subpaths),
+        ...uiFiles,
         'state.js': `import { getCount, version } from '${name}';
           import { isStore, versionAtLoad } from 'ui';
           import { button } from 'ui/button';
@@ -192,6 +201,7 @@ async function start(combination: Combination) {
         },
       },
     });
+  };
 
   const served = ({ origin }: { origin: string }) => ({
     origin: origin + path.slice(0, -1),
