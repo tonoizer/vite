@@ -35,6 +35,7 @@ import {
   DEFAULT_SSR_FETCH_TIMEOUT_MS,
   fetchWithTimeout,
   getBodyPreview,
+  isAbortLikeError,
   isSsrFetchBodyTooLargeError,
   readResponseTextBounded,
 } from './fetchWithTimeout';
@@ -545,6 +546,13 @@ function isSsrEntryHttpError(error: unknown): error is SsrEntryHttpError {
   return error instanceof SsrEntryHttpError;
 }
 
+/** The runtime's own loader would only repeat these failures, and it waits without a timeout. */
+function isFinalFetchError(error: unknown): boolean {
+  return (
+    isSsrEntryHttpError(error) || isSsrFetchBodyTooLargeError(error) || isAbortLikeError(error)
+  );
+}
+
 async function fetchManifest(
   manifestUrl: string,
   fetchTimeoutMs: number,
@@ -657,15 +665,16 @@ function resolveSSREntryUrl(manifest: Manifest, manifestUrl: string): SsrEntryCa
  */
 async function headCheckSsrEntry(
   candidate: SsrEntryCandidate,
-  fetchTimeoutMs: number
+  fetchTimeoutMs: number,
+  isLast = false
 ): Promise<SsrEntryCandidate | null> {
   try {
     const res = await fetchWithTimeout(candidate.url, { method: 'HEAD' }, fetchTimeoutMs);
     const ct = res.headers.get('content-type') ?? '';
     // Reject SPA index.html fallbacks — only accept JS/text responses.
     if (res.ok && !ct.includes('text/html')) return candidate;
-  } catch {
-    // ignore
+  } catch (error) {
+    if (isLast && isAbortLikeError(error)) throw error;
   }
   return null;
 }
@@ -732,7 +741,7 @@ async function resolveFirstReachableCandidate(
   fetchTimeoutMs: number
 ): Promise<SsrEntryCandidate | null> {
   for (const candidate of candidates) {
-    const hit = await headCheckSsrEntry(candidate, fetchTimeoutMs);
+    const hit = await headCheckSsrEntry(candidate, fetchTimeoutMs, candidate === candidates.at(-1));
     if (hit) return hit;
   }
   return null;
@@ -1751,7 +1760,7 @@ async function loadSSRRemoteEntry(
         const fromVm = await tryVmStrategy(ssrEntry, options, rootEntryUrl);
         if (fromVm) return fromVm;
       } catch (error) {
-        if (isSsrEntryHttpError(error) || isSsrFetchBodyTooLargeError(error)) throw error;
+        if (isFinalFetchError(error)) throw error;
         warnStrategyFallback('vm', url, 'the temp-file strategy', error);
       }
     }
@@ -1793,7 +1802,7 @@ async function loadSSRRemoteEntry(
       }
       return await importTempModule(tmpFile, versionKey);
     } catch (error) {
-      if (isSsrEntryHttpError(error) || isSsrFetchBodyTooLargeError(error)) throw error;
+      if (isFinalFetchError(error)) throw error;
       warnStrategyFallback('temp-file', url, "the federation runtime's loader", error);
       return null;
     }
@@ -1897,8 +1906,21 @@ export default function ssrEntryLoaderPlugin(options: SsrEntryLoaderOptions = {}
     cacheContext: {},
   } satisfies ResolvedLoaderOptions;
   let rebased: Promise<void> | undefined;
+  let host: { options: { plugins: { name: string; fetch?: unknown }[] } } | undefined;
   return {
     name: 'mf-vite:ssr-entry-loader',
+    apply(instance: typeof host) {
+      host = instance;
+    },
+    /** The runtime requests manifests without a timeout. An app's own `fetch` hook keeps control. */
+    fetch(url: string, init: RequestInit) {
+      const { fetchTimeoutMs } = resolved;
+      if (!isNodeServer() || !(fetchTimeoutMs > 0 && fetchTimeoutMs < Infinity)) return;
+      const own = ['mf-vite:ssr-entry-loader', 'vite-manifest-requests-plugin'];
+      if (host?.options.plugins.some((plugin) => plugin.fetch && !own.includes(plugin.name)))
+        return;
+      return globalThis.fetch(url, { ...init, signal: AbortSignal.timeout(fetchTimeoutMs) });
+    },
     async loadEntry({ remoteInfo, origin }: { remoteInfo: RemoteInfo; origin?: object }) {
       // Only intercept on the server — browser should use the normal path.
       if (!isNodeServer()) return;

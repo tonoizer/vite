@@ -16,7 +16,7 @@ function getSecureFetchUrl(input: Parameters<typeof fetch>[0]): URL {
   return url;
 }
 
-function isAbortLikeError(error: unknown): boolean {
+export function isAbortLikeError(error: unknown): boolean {
   if (!error || typeof error !== 'object') return false;
   const name = (error as { name?: unknown }).name;
   return name === 'AbortError' || name === 'TimeoutError';

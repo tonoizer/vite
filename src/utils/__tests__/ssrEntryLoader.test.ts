@@ -986,7 +986,7 @@ describe('ssrEntryLoaderPlugin — code transformation', () => {
     const plugin = factory({ fetchTimeoutMs: 5 });
     const remoteInfo = { name: 'r', entry: entryUrl };
 
-    await plugin.loadEntry!({ remoteInfo });
+    await expect(plugin.loadEntry!({ remoteInfo })).rejects.toThrow('timeout');
     await plugin.loadEntry!({ remoteInfo });
 
     expect(attempts).toBe(2);
