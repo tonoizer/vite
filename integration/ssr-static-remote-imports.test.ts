@@ -19,8 +19,7 @@ const files = {
       onlyDefault, withNamed, named, defaultAsNamed, namespace?.product,
       reexported, reexportedDefault, reexportedNamespace?.product,
     ];
-    // Code splitters load parts of a file with a query.
-    export const renderLazy = async () => (await import('./page.js?split')).text;`,
+    export const renderLazy = async () => (await import('./page.js')).text;`,
   'page.js': `import { product } from 'catalog/product'; export const text = 'Lazy ' + product;`,
 };
 

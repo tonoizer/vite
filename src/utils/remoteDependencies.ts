@@ -36,8 +36,11 @@ function collectImportSources(code: string): ImportSource[] {
   );
 }
 
+// Vite turns these imports into a string, a URL or a worker, so the module itself does not run.
+const NOT_EXECUTED_QUERY_RE = /[?&](?:raw|url|worker|sharedworker)\b/;
+
 function shouldScanResolvedImport(id: string): boolean {
-  if (!id || id.includes('\0')) return false;
+  if (!id || id.includes('\0') || NOT_EXECUTED_QUERY_RE.test(id)) return false;
   if (isNodeModulePath(id)) return false;
   return /\.(?:[cm]?[jt]sx?|vue|svelte)(?:\?|$)/.test(id);
 }
@@ -69,8 +72,8 @@ async function readModuleEdges(
   isRemoteImport: (source: string) => boolean,
   followDynamicImports: boolean
 ): Promise<ModuleEdges> {
-  // A code splitter such as TanStack Router loads parts of a file as `route.tsx?tsr-split=component`.
-  const file = id.split('?')[0];
+  // Routers split a route with a query: `route.tsx?tsr-split=component`.
+  const file = id.replace(/\?.*$/, '');
   let code: string;
   try {
     code = getScannableModuleSource(file, readFileSync(file, 'utf8'));

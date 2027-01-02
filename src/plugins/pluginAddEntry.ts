@@ -92,6 +92,8 @@ import type {
 import type { ShareStrategy } from '@module-federation/runtime/types';
 import { BUNDLED_DEV_CLIENT } from './pluginBundledDev';
 
+export const ENTRY_BOOTSTRAP_PARAM = 'mf-entry-bootstrap';
+
 type HostInitEntryOptions = {
   entryName: 'hostInit';
   fileName?: undefined;
@@ -445,7 +447,6 @@ const addEntry = ({
   federationOptions,
 }: AddEntryOptions): VitePlugin[] => {
   const DEV_HTML_PROXY_PREFIX = 'virtual:mf-html-entry-proxy?';
-  const ENTRY_BOOTSTRAP_PARAM = 'mf-entry-bootstrap';
   const ENTRY_BOOTSTRAP_QUERY = `?${ENTRY_BOOTSTRAP_PARAM}`;
   const waitsForInit = entryName === 'hostInit';
   // With no shared packages there are no deferred wrappers for this chunk to seed.
@@ -795,7 +796,9 @@ for (const __mfRemoteEntryPrefetchUrl of __mfRemoteEntryPrefetchUrls) {
   (__mfModuleCache.manifestRequests ||= {})[url] = request;
   request.then((response) => response.clone().json()).then(({ metaData: { publicPath, remoteEntry }, exposes = [] }) => {
     if (typeof publicPath !== "string" || remoteEntry.type !== "module" || remoteEntry.path) return;
-    const base = !publicPath || publicPath === "auto" ? url.replace(/[^/]*([?#].*)?$/, "") : publicPath;
+    const base = !publicPath || publicPath === "auto" ? url.replace(/[^/]*([?#].*)?$/, "") : publicPath;${
+      staticExposes.length
+        ? `
     const preloaded = new Set();
     for (const { path, assets: { js, css } } of exposes)
       if (${JSON.stringify(staticExposes)}.includes(url + path.slice(1)))
@@ -803,7 +806,9 @@ for (const __mfRemoteEntryPrefetchUrl of __mfRemoteEntryPrefetchUrls) {
           if (preloaded.has(file)) continue;
           preloaded.add(file);
           document.head.append(Object.assign(document.createElement("link"), file.endsWith(".css") ? { rel: "preload", as: "style", href: base + "./" + file } : { rel: "modulepreload", crossOrigin: "", href: base + file }));
-        }
+        }`
+        : ''
+    }
     // The entry imports the runtime chunk. Requesting it here saves a round trip.
     const runtime = exposes[0]?.assets.js.sync.find((file) => file.includes("mf-runtime"));
     if (runtime) import(/* @vite-ignore */ base + runtime).catch(() => {});
