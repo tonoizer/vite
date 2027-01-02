@@ -14,10 +14,11 @@ const files = {
     import onlyDefault from 'catalog/product';
     import withNamed, { product as named, default as defaultAsNamed } from 'catalog/product';
     import * as namespace from 'catalog/product';
+    import withNamespace, * as besideDefault from 'catalog/product';
     import { reexported, reexportedDefault, reexportedNamespace } from './reexports.js';
     export const render = () => [
       onlyDefault, withNamed, named, defaultAsNamed, namespace?.product,
-      reexported, reexportedDefault, reexportedNamespace?.product,
+      withNamespace, besideDefault?.product, reexported, reexportedDefault, reexportedNamespace?.product,
     ];`,
 };
 
@@ -53,7 +54,7 @@ describe.each(modes)('a %s server that statically imports a remote', (mode) => {
     const test = await createFederationTest();
     const render = await startShop(test, await buildCatalog(test));
 
-    await expect.poll(render).toEqual(Array(8).fill('Lamp'));
+    await expect.poll(render).toEqual(Array(10).fill('Lamp'));
   }, 30_000);
 
   it('keeps running while the remote is offline', async () => {
@@ -61,7 +62,7 @@ describe.each(modes)('a %s server that statically imports a remote', (mode) => {
     const render = await startShop(await createFederationTest(), { origin: 'http://127.0.0.1:9' });
 
     await vi.waitFor(() => expect(logError).toHaveBeenCalled());
-    expect(render()).toEqual(Array(8).fill(undefined));
+    expect(render()).toEqual(Array(10).fill(undefined));
     logError.mockRestore();
   }, 30_000);
 });

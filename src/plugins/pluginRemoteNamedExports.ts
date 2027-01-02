@@ -288,7 +288,7 @@ function applyRewrites(
             `import { __moduleExports as ${imp.namespaceLocal}, __mf_remote_pending as ${pendingId} } from ${src};`
           );
         } else {
-          const nsId = `__mf_ns_${counter++}`;
+          const nsId = imp.namespaceLocal ?? `__mf_ns_${counter++}`;
           const pendingId = `${nsId}_pending`;
           dependencyPendingIds.push(pendingId);
           const importParts: string[] = [];
