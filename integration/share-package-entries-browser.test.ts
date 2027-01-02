@@ -33,7 +33,10 @@ it.each(['app', 'devApp'] as const)('shares every entry point of packages (%s)',
         class Button extends LitElement {}
         document.body.innerText = [html(), isElement(new Button()), size, add];`,
     },
-    federation: { name: 'app', shared: { lit: {}, 'lit-html': {}, 'icons/': { eager: true } } },
+    federation: {
+      name: 'app',
+      shared: { lit: {}, 'lit-html': { shareKey: 'html' }, 'icons/': { eager: true } },
+    },
   });
 
   const { waitFor } = await open(app);

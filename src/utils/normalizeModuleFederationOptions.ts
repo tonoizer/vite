@@ -404,7 +404,8 @@ function normalizeShareItem(
     version,
     scope: config.shareScope || defaultShareScope,
     shareConfig: {
-      import: config.import,
+      // A custom share key only names the share. It is not a package that can be imported.
+      import: config.import ?? (shareKey === request ? undefined : request),
       singleton: config.singleton || false,
       eager: config.eager || false,
       requiredVersion,
