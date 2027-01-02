@@ -196,17 +196,13 @@ function getRemoteModuleRuntimeHelpers() {
       // wrapper (notably with React/Preact lazy imports). Keep unwrapping
       // explicit default namespaces until the actual component is reached.
       const seen = new Set();
-      while (value != null && typeof value === "object" && !seen.has(value)) {
+      while (
+        value != null && typeof value === "object" && !seen.has(value) && "default" in value &&
+        // Only the module itself and ES module wrappers: a default export can have a "default" key.
+        (value === mod || value.__esModule || value[Symbol.toStringTag] === "Module")
+      ) {
         seen.add(value);
-        if (value.__esModule && value.default != null) {
-          value = value.default;
-          continue;
-        }
-        if (!value.__esModule && value.default != null) {
-          value = value.default;
-          continue;
-        }
-        break;
+        value = value.default;
       }
       return value;
     }

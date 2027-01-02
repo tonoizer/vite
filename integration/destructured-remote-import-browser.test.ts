@@ -32,3 +32,30 @@ it.each(['version-first', 'loaded-first'] as const)(
   },
   45_000
 );
+
+it('keeps default exports that are null or have a "default" key', async () => {
+  const { app, open } = await createFederationTest();
+  const remote = await app({
+    files: {
+      'main.js': '',
+      'themes.js': `export default { default: 'light', dark: 'black' };`,
+      'empty.js': 'export default null;',
+    },
+    federation: { name: 'remote', exposes: { './themes': './themes.js', './empty': './empty.js' } },
+  });
+  const host = await app({
+    files: {
+      'main.js': `import themes from 'remote/themes';
+        import empty from 'remote/empty';
+        document.body.textContent = JSON.stringify([themes, empty]);`,
+    },
+    remotes: { remote },
+    federation: { name: 'host' },
+  });
+
+  const { page } = await open(host);
+
+  await expect
+    .poll(async () => JSON.parse((await page.textContent('body')) || 'null'))
+    .toEqual([{ default: 'light', dark: 'black' }, null]);
+}, 45_000);
