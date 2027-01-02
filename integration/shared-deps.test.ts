@@ -59,6 +59,17 @@ describe('shared dependencies', () => {
     expect(localSharedImportMap!.code).toContain('singleton: true');
   });
 
+  it.each([true, false])('keeps import:false handling only when used (%s)', async (used) => {
+    const output = await buildFixture({
+      fixture: 'shared-remote',
+      mfOptions: {
+        ...SHARED_BASE_MF_OPTIONS,
+        shared: { 'mock-shared-dep': used ? { import: false } : {} },
+      },
+    });
+    expect(findChunk(output, 'remoteEntry')!.code.includes('loadLazyShares')).toBe(used);
+  });
+
   it('writes requiredVersion into remoteEntry', async () => {
     const output = await buildFixture({
       fixture: 'shared-remote',

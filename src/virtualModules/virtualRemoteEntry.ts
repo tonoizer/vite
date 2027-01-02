@@ -1571,6 +1571,11 @@ export function generateRemoteEntry(
   const hasTreeShakingShared = Object.values(options.shared).some(
     (share) => !!share.shareConfig.treeShaking
   );
+  // Constants in the conditions of the generated code, so the bundler drops what a false one guards.
+  const shareConfigs = Object.values(options.shared).map((share) => share.shareConfig);
+  const hasImportFalseShared = shareConfigs.some((config) => config.import === false);
+  const bridgesMaterializedShares =
+    options.shareStrategy === 'loaded-first' || shareConfigs.some((config) => !config.singleton);
   const hasMultipleShareScopes = Array.isArray(options.shareScope);
   // The map holds metadata and dynamic imports, so the entry can carry it and save a
   // serial request. Kept apart where it imports providers (eager, treeShaking).
@@ -2593,7 +2598,7 @@ export function generateRemoteEntry(
         console.error('[Module Federation] Failed to bridge external shared module "' + pkg + '"', e)
       }
     };
-    for (const batch of __mfMaterializedShareBatches) await Promise.all(batch.map(async (pkg) => {
+    if (${bridgesMaterializedShares}) for (const batch of __mfMaterializedShareBatches) await Promise.all(batch.map(async (pkg) => {
       const usedShare = usedShared[pkg];
       if (!usedShare || usedShare.materialize === false || usedShare.treeShaking) return;
       await __mfBridgeMaterializedProvider(pkg, usedShare, initialShared[pkg]);
@@ -2770,7 +2775,7 @@ export function generateRemoteEntry(
         try {
           if (share.treeShaking) {
             await __mfResolveTreeShakingShared(pkg, share);
-          } else {
+          } else if (${hasImportFalseShared}) {
             await __mfResolveImportFalseShared(pkg, share);
           }
         } catch (err) {
@@ -2800,7 +2805,7 @@ export function generateRemoteEntry(
         ? `// A consume-only share reached only through import() is bridged when that import runs
     // (see pluginLazyConsumeOnlyShares), through the same provider selection init() uses.
     const __mfLazyShareLoads = new Map();
-    __mfResolveState.loadLazyShares = async (names) => {
+    if (${hasImportFalseShared}) __mfResolveState.loadLazyShares = async (names) => {
       const requested = new Set(names);
       for (const batch of __mfMaterializedShareBatches) await Promise.all(batch.filter((pkg) => requested.has(pkg)).map((pkg) => {
         const share = usedShared[pkg];
@@ -2925,6 +2930,9 @@ export function generateHostAutoInitCode(
     hasPackageDependency('vinext') &&
     (!exportConditions?.includes('browser') || exportConditions.includes('worker'));
   const hasConfiguredShared = hasShared(resolvedOptions);
+  const hasImportFalseShared = Object.values(resolvedOptions.shared).some(
+    (share) => share.shareConfig.import === false
+  );
   const hostInitSharedProviderHelperImport =
     shouldPreloadShares && hasConfiguredShared
       ? 'import {share as runtimeShare} from "@module-federation/runtime/helpers";'
@@ -3053,7 +3061,7 @@ export function generateHostAutoInitCode(
               // registers: its own stub getter throws by construction. A standalone
               // container initialized on the same page keeps its providers in its
               // own runtime scope (#1307), so adopt those before giving up.
-              if (share.shareConfig?.import === false) {
+              if (${hasImportFalseShared} && share.shareConfig?.import === false) {
                 const __mfScopeNames = __mfGetShareScopeNames(share);
                 const __mfNeedsSiblingProvider = (scopeName) =>
                   !__mfHasUsableProvider(

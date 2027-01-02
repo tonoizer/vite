@@ -2139,11 +2139,11 @@ describe('virtualRemoteEntry', () => {
       isBundled: true,
     });
 
-    expect(hostInit).toContain('if (share.shareConfig?.import === false) {');
+    expect(hostInit).toContain('if (true && share.shareConfig?.import === false) {');
     expect(hostInit).toContain('__mfHasUsableProvider(');
     expect(hostInit).toContain('__mfSelectSharedProvider(');
     expect(hostInit).toContain('([, provider]) => provider?.shareConfig?.import !== false');
-    expect(hostInit.indexOf('if (share.shareConfig?.import === false) {')).toBeLessThan(
+    expect(hostInit.indexOf('if (true && share.shareConfig?.import === false) {')).toBeLessThan(
       hostInit.indexOf('runtime.loadShare(pkg, {')
     );
   });
