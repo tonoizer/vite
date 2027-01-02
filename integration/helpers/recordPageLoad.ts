@@ -291,9 +291,11 @@ export async function countCombinations(
   serve?: 'devApp'
 ) {
   const test = createFederationTest();
-  const lines: string[] = [];
 
-  for (const entry of entries) {
+  // A page load mostly waits for the page to become idle, so the entries run at the same time.
+  const counts = entries.map(async (entry) => {
+    const lines: string[] = [];
+
     for (const [importType, code] of Object.entries(imports)) {
       for (const shareStrategy of strategies) {
         const withStrategy = (app: PageApp): PageApp => ({
@@ -308,9 +310,11 @@ export async function countCombinations(
         lines.push(`${entry}, ${importType}, ${shareStrategy}: ${countRequests(requests)}`);
       }
     }
-  }
 
-  return lines.join('\n');
+    return lines;
+  });
+
+  return (await Promise.all(counts)).flat().join('\n');
 }
 
 export const chainedShares = (options: object) => ({
