@@ -679,7 +679,8 @@ export function pluginRemoteNamedExports(options: NormalizedModuleFederationOpti
     enforce: 'post',
     configResolved(config) {
       viteConfig = config;
-      // A server has no HTML bootstrap that preloads the remotes of lazy chunks.
+      // A server has no HTML bootstrap that preloads the remotes of lazy chunks, and its wrappers
+      // only wait for them where the target has top-level await.
       waitsAtDynamicImports ||=
         config.command === 'serve' ||
         Boolean(config.build?.ssr) ||
