@@ -85,6 +85,25 @@ describe.each(modes)('a %s server that statically imports a remote', (mode) => {
   );
 });
 
+// Bundled dev does not run the SSR build that this test needs.
+it.skipIf(bundledDev)('a lazy page waits for its remotes without top-level await', async () => {
+  const test = await createFederationTest();
+  const { outDir } = await test.app({
+    files: {
+      'main.js': '',
+      'page.js': `export { product } from 'catalog/product';`,
+      'entry-server.js': `export const render = async () => (await import('./page.js')).product;`,
+    },
+    federation: { name: 'lazy-shop' },
+    remotes: { catalog: await buildCatalog(test) },
+    viteConfig: { build: { target: 'es2020' } },
+    ssr: 'entry-server.js',
+  });
+  const { render } = await import(pathToFileURL(path.join(outDir, 'entry-server.js')).href);
+
+  expect(await render()).toBe('Lamp');
+});
+
 it.runIf(seesHostEdits)('a dev server renders a remote after an edit in the host', async () => {
   const test = await createFederationTest();
   const { server, writeFiles } = await test.devApp({

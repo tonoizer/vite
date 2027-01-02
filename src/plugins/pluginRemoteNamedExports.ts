@@ -15,7 +15,7 @@
  *   import("remote/xxx")
  *     → Promise.resolve(import("remote/xxx")).then(…)  // spreads __moduleExports into namespace
  *
- *   import("./page")  // loaded-first, entry injection or dev, when ./page's static graph imports remote/xxx
+ *   import("./page")  // loaded-first, entry injection, SSR or dev, when ./page's static graph imports remote/xxx
  *     → Promise.all([import("remote/xxx").then(…pending)]).then(() => import("./page"))
  *
  * NOTE: `export * from "remote/xxx"` is not supported — Rolldown cannot
@@ -679,7 +679,12 @@ export function pluginRemoteNamedExports(options: NormalizedModuleFederationOpti
     enforce: 'post',
     configResolved(config) {
       viteConfig = config;
-      waitsAtDynamicImports ||= config.command === 'serve';
+      // A server has no HTML bootstrap that preloads the remotes of lazy chunks, and its wrappers
+      // only wait for them where the target has top-level await.
+      waitsAtDynamicImports ||=
+        config.command === 'serve' ||
+        Boolean(config.build?.ssr) ||
+        Object.values(config.environments ?? {}).some(({ consumer }) => consumer === 'server');
       if (waitsAtDynamicImports) codeFilters.push(DYNAMIC_IMPORT_RE);
       usesReactRefresh =
         config.command === 'serve' &&
