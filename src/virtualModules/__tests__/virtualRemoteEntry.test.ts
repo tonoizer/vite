@@ -1706,7 +1706,7 @@ describe('virtualRemoteEntry', () => {
     const buildCode = mod.generatePendingSharesCode(normalizedOptionsMock);
     // Wrappers of shares with a local fallback are listed; an import:false share has nothing to seed.
     expect(buildCode).toContain(
-      'const __mfPendingShareImports = [["react", () => import("virtual:loadShare:react")], ["@repro/react-consumer", () => import("virtual:loadShare:@repro/react-consumer")]];'
+      'const __mfPendingShareImports = [["react", () => import("virtual:loadShare:react").then(({default: mod}) => mod)], ["@repro/react-consumer", () => import("virtual:loadShare:@repro/react-consumer").then(({default: mod}) => mod)]];'
     );
     expect(buildCode).toContain('export async function preloadPendingShares()');
     expect(buildCode).toContain(
@@ -1732,7 +1732,7 @@ describe('virtualRemoteEntry', () => {
     const buildCode = mod.generatePendingSharesCode(normalizedOptionsMock);
 
     expect(buildCode).toContain(
-      'const __mfPendingShareImports = [["react/jsx-runtime", () => import("virtual:loadShare:react/jsx-runtime")]];'
+      'const __mfPendingShareImports = [["react/jsx-runtime", () => import("virtual:loadShare:react/jsx-runtime").then(({default: mod}) => mod)]];'
     );
   });
 
@@ -1754,7 +1754,7 @@ describe('virtualRemoteEntry', () => {
     const buildCode = mod.generatePendingSharesCode(normalizedOptionsMock);
 
     expect(buildCode).toContain(
-      '["react-dom/client", () => import("virtual:loadShare:react-dom/client")]'
+      '["react-dom/client", () => import("virtual:loadShare:react-dom/client").then(({default: mod}) => mod)]'
     );
   });
 
@@ -1777,7 +1777,7 @@ describe('virtualRemoteEntry', () => {
     const buildCode = mod.generatePendingSharesCode(remoteOptions as any);
 
     expect(buildCode).toContain(
-      '["react-dom/client", () => import("virtual:loadShare:react-dom/client")]'
+      '["react-dom/client", () => import("virtual:loadShare:react-dom/client").then(({default: mod}) => mod)]'
     );
     expect(buildCode).toContain('const __mfRendererShare = "react-dom/client";');
     expect(buildCode).toContain('const __mfRendererParent = "react-dom";');
@@ -1852,7 +1852,7 @@ describe('virtualRemoteEntry', () => {
     // either way; seeding it as well would only make it a dynamic entry, and so a chunk of its own.
     expect(localMap).toContain('from "virtual:prebuild:eager-shared";');
     expect(buildCode).toContain(
-      'const __mfPendingShareImports = [["react", () => import("virtual:loadShare:react")]];'
+      'const __mfPendingShareImports = [["react", () => import("virtual:loadShare:react").then(({default: mod}) => mod)]];'
     );
     expect(buildCode).not.toContain('virtual:loadShare:eager-shared');
   });

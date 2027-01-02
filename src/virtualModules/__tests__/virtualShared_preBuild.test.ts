@@ -83,6 +83,10 @@ type MockRequire = NodeJS.Require & {
   resolve: NodeJS.RequireResolve;
 };
 
+function shareExportAssignment(index: number, name: string) {
+  return `__mf_${index} = /* @__PURE__ */ ((mod) => mod[${JSON.stringify(name)}])(mod);`;
+}
+
 function expectLiveSingletonProxy(generatedCode: string, pkg: string, namedExports: string[]) {
   const cacheDescriptor = JSON.stringify({
     canonical: `default:${pkg}`,
@@ -93,7 +97,7 @@ function expectLiveSingletonProxy(generatedCode: string, pkg: string, namedExpor
   expect(generatedCode).toContain('let __mfDefaultExport;');
   namedExports.forEach((name, index) => {
     expect(generatedCode).toContain(`let __mf_${index};`);
-    expect(generatedCode).toContain(`__mf_${index} = mod[${JSON.stringify(name)}];`);
+    expect(generatedCode).toContain(shareExportAssignment(index, name));
   });
   expect(generatedCode).toContain('const __mfApplySharedExports = (mod) => {');
   expect(generatedCode).toContain('__mfDefaultExport = (() => {');
@@ -1568,7 +1572,7 @@ describe('writeLoadShareModule', () => {
     expect(generatedCode).toContain('let __mfDefaultExport;');
     expect(generatedCode).toContain('let __mf_0;');
     expect(generatedCode).toContain('const __mfApplySharedExports = (mod) => {');
-    expect(generatedCode).toContain('__mf_0 = mod["clientOnly"];');
+    expect(generatedCode).toContain(shareExportAssignment(0, 'clientOnly'));
     expect(generatedCode).toContain(
       `__mfSubscribeSharedCache(__mfModuleCache.share, ${cacheDescriptor}, __mfApplySharedExports);`
     );
@@ -3430,8 +3434,8 @@ describe('writeLoadShareModule', () => {
     expect(generatedCode).toContain('let __mf_0;');
     expect(generatedCode).toContain('let __mf_1;');
     expect(generatedCode).toContain('const __mfApplyEagerShareExports = (mod) => {');
-    expect(generatedCode).toContain('__mf_0 = mod["useProducer"];');
-    expect(generatedCode).toContain('__mf_1 = mod["createProducer"];');
+    expect(generatedCode).toContain(shareExportAssignment(0, 'useProducer'));
+    expect(generatedCode).toContain(shareExportAssignment(1, 'createProducer'));
     expect(generatedCode).toContain('__mf_default = mod.default ?? mod;');
     expect(generatedCode).toContain(
       '__mfSubscribeSharedCache(__mfModuleCache.share, {"canonical":"default:workspace-producer","aliases":["workspace-producer"]}, __mfApplyEagerShareExports);'

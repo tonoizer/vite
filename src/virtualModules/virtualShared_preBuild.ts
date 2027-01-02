@@ -1975,6 +1975,11 @@ function getSharedCacheReadExpression(cacheDescriptor: string, treeShakingConsum
     : `__mfReadSharedCache(__mfModuleCache.share, ${cacheDescriptor})`;
 }
 
+/** A plain property read counts as a side effect, so a bundler would keep it for an unused export. */
+function assignShareExport(variable: string, name: string) {
+  return `${variable} = /* @__PURE__ */ ((mod) => mod[${escapeGeneratedStringLiteral(name)}])(mod);`;
+}
+
 /**
  * Eager workspace singleton wrapper: reads the shared cache synchronously and falls back to the local
  * namespace. Inside the fallback's own evaluation cycle that namespace is not initialized yet (undefined in
@@ -1997,9 +2002,7 @@ function generateEagerWorkspaceSingletonExports(
       ? ['let __mf_default;', ...namedExportVars.map((name) => `let ${name};`)].join('\n    ')
       : 'let __mf_default;';
   const assignments = [
-    ...copiedExports.map(
-      (name, i) => `${namedExportVars[i]} = mod[${escapeGeneratedStringLiteral(name)}];`
-    ),
+    ...copiedExports.map((name, i) => assignShareExport(namedExportVars[i], name)),
     '__mf_default = mod.default ?? mod;',
   ].join('\n      ');
   const namedExportLine =
@@ -2059,9 +2062,7 @@ function generateLazyWorkspaceSingletonExports(
   const assignments =
     copiedExports.length > 0
       ? [
-          ...copiedExports.map(
-            (name, i) => `${namedExportVars[i]} = mod[${escapeGeneratedStringLiteral(name)}];`
-          ),
+          ...copiedExports.map((name, i) => assignShareExport(namedExportVars[i], name)),
           '__mf_default = mod.default ?? mod;',
         ].join('\n      ')
       : '__mf_default = mod.default ?? mod;';
@@ -2669,9 +2670,7 @@ export function writeLoadShareModule(
     ].join('\n    ');
     const assignments = [
       ...(reactMixedModeGuard ? [reactMixedModeGuard] : []),
-      ...copiedNamedExports.map(
-        (name, i) => `${namedExportVars[i]} = mod[${escapeGeneratedStringLiteral(name)}];`
-      ),
+      ...copiedNamedExports.map((name, i) => assignShareExport(namedExportVars[i], name)),
       `__mfDefaultExport = (() => {
         ${generateShareModuleUnwrapCode({
           source: 'mod',

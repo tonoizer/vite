@@ -3216,9 +3216,10 @@ export function generatePendingSharesCode(resolvedOptions: NormalizedModuleFeder
   ) {
     pendingSharePkgs.push(REACT_DOM_CLIENT_SHARE);
   }
+  // Naming one export lets the bundler drop the exports of the wrapper that the app never imports.
   const pendingShareImports = pendingSharePkgs.map(
     (pkg) =>
-      `[${toSafeJsLiteral(pkg)}, () => import(${toSafeJsLiteral(getLoadShareModulePath(pkg, resolvedOptions))})]`
+      `[${toSafeJsLiteral(pkg)}, () => import(${toSafeJsLiteral(getLoadShareModulePath(pkg, resolvedOptions))}).then(({default: mod}) => mod)]`
   );
   return `
     ${getRuntimeModuleCacheBootstrapCode()}

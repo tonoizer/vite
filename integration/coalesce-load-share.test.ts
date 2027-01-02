@@ -68,6 +68,13 @@ describe('loadShare wrapper coalescing', () => {
     expect(helperCopies(output)).toBe(1);
   });
 
+  it('drops the exports of a share that the app never imports', async () => {
+    const [merged] = wrapperChunks(await buildRemote());
+
+    expect(merged.code).toContain('useState');
+    expect(merged.code).not.toContain('createRoot');
+  });
+
   it('keeps eager wrappers in their own chunk', async () => {
     const output = await buildRemote({
       ...SHARED,
