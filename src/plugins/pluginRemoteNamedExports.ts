@@ -15,7 +15,7 @@
  *   import("remote/xxx")
  *     → Promise.resolve(import("remote/xxx")).then(…)  // spreads __moduleExports into namespace
  *
- *   import("./page")  // loaded-first or dev, when ./page's static graph imports remote/xxx
+ *   import("./page")  // when ./page's static graph imports remote/xxx and nothing preloads it
  *     → Promise.all([import("remote/xxx").then(…pending)]).then(() => import("./page"))
  *
  * NOTE: `export * from "remote/xxx"` is not supported — Rolldown cannot
@@ -87,10 +87,9 @@ interface DynamicImportInfo extends ImportRange {
   originalText: string;
 }
 
-// A local `import()` whose target statically imports remotes. Under loaded-first, and in dev
-// until the target has been transformed once, nothing else waits for those remotes, so the
-// target would evaluate with their named bindings still undefined unless it is loaded only
-// after they are ready.
+// A local `import()` whose target statically imports remotes. Where the HTML bootstrap does not
+// preload those remotes (see `waitsAtDynamicImports`), the target would evaluate with their named
+// bindings still undefined unless it is loaded only after they are ready.
 interface LocalDynamicImportInfo extends ImportRange {
   kind: 'local-dynamic';
   originalText: string;
@@ -676,7 +675,12 @@ export function pluginRemoteNamedExports(options: NormalizedModuleFederationOpti
     enforce: 'post',
     configResolved(config) {
       viteConfig = config;
-      waitsAtDynamicImports ||= config.command === 'serve';
+      // Only the bootstrap in an HTML file loads the remotes of lazy chunks up front.
+      waitsAtDynamicImports ||=
+        config.command === 'serve' ||
+        options.hostInitInjectLocation === 'entry' ||
+        Boolean(config.build?.ssr) ||
+        Object.values(config.environments ?? {}).some(({ consumer }) => consumer === 'server');
       if (waitsAtDynamicImports) codeFilters.push(DYNAMIC_IMPORT_RE);
       usesReactRefresh =
         config.command === 'serve' &&
@@ -742,6 +746,8 @@ export function pluginRemoteNamedExports(options: NormalizedModuleFederationOpti
         if (!imports) return;
         for (const localImport of imports) {
           if (localImport.kind !== 'local-dynamic') continue;
+          // The bootstrap has loaded the remotes of its entry already.
+          if (localImport.source.includes('mf-entry-bootstrap')) continue;
           markNotCacheable(this);
           let resolved: Awaited<ReturnType<ResolveContext['resolve']>>;
           try {

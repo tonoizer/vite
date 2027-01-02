@@ -27,3 +27,23 @@ it('opens a lazy route in dev after its remotes have loaded, even if one is offl
 
   await expect.poll(() => page.innerText('p'), { timeout: 15_000 }).toBe('shop and undefined');
 }, 30_000);
+
+it('opens a lazy route of a built app whose entry starts the host', async () => {
+  const { app, open } = await createFederationTest();
+  const shop = await app({
+    files: { 'main.js': '', 'title.js': `export const title = 'shop';` },
+    federation: { name: 'shop', exposes: { './title': './title.js' } },
+  });
+  const host = await app({
+    files: {
+      'main.js': `import('./route.js').then(({ text }) => (document.body.textContent = text));`,
+      'route.js': `import { title } from 'shop/title'; export const text = 'Welcome to ' + title;`,
+    },
+    federation: { name: 'host', hostInitInjectLocation: 'entry' },
+    remotes: { shop },
+  });
+
+  const { page } = await open(host);
+
+  await expect.poll(() => page.innerText('body')).toBe('Welcome to shop');
+}, 30_000);

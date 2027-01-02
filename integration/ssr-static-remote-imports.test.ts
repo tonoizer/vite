@@ -18,7 +18,10 @@ const files = {
     export const render = () => [
       onlyDefault, withNamed, named, defaultAsNamed, namespace?.product,
       reexported, reexportedDefault, reexportedNamespace?.product,
-    ];`,
+    ];
+    // Code splitters load parts of a file with a query.
+    export const renderLazy = async () => (await import('./page.js?split')).text;`,
+  'page.js': `import { product } from 'catalog/product'; export const text = 'Lazy ' + product;`,
 };
 
 async function buildCatalog({ app }: Awaited<ReturnType<typeof createFederationTest>>) {
@@ -39,26 +42,29 @@ describe.each(modes)('a %s server that statically imports a remote', (mode) => {
   async function startShop(
     { app, devApp }: Awaited<ReturnType<typeof createFederationTest>>,
     catalog: { origin: string }
-  ): Promise<() => unknown[]> {
+  ) {
     const shop = { files, federation: { name: `shop-${mode}` }, remotes: { catalog } };
     if (mode === 'dev') {
       const { server } = await devApp(shop);
-      return (await server.ssrLoadModule('/entry-server.js')).render;
+      return server.ssrLoadModule('/entry-server.js');
     }
     const { outDir } = await app({ ...shop, ssr: 'entry-server.js' });
-    return (await import(pathToFileURL(path.join(outDir, 'entry-server.js')).href)).render;
+    return import(pathToFileURL(path.join(outDir, 'entry-server.js')).href);
   }
 
   it('reads the values of every kind of import', async () => {
     const test = await createFederationTest();
-    const render = await startShop(test, await buildCatalog(test));
+    const { render, renderLazy } = await startShop(test, await buildCatalog(test));
 
+    expect(await renderLazy()).toBe('Lazy Lamp');
     await expect.poll(render).toEqual(Array(8).fill('Lamp'));
   }, 30_000);
 
   it('keeps running while the remote is offline', async () => {
     const logError = vi.spyOn(console, 'error').mockImplementation(() => {});
-    const render = await startShop(await createFederationTest(), { origin: 'http://127.0.0.1:9' });
+    const { render } = await startShop(await createFederationTest(), {
+      origin: 'http://127.0.0.1:9',
+    });
 
     await vi.waitFor(() => expect(logError).toHaveBeenCalled());
     expect(render()).toEqual(Array(8).fill(undefined));

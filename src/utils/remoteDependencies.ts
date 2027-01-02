@@ -69,14 +69,16 @@ async function readModuleEdges(
   isRemoteImport: (source: string) => boolean,
   followDynamicImports: boolean
 ): Promise<ModuleEdges> {
+  // A code splitter such as TanStack Router loads parts of a file as `route.tsx?tsr-split=component`.
+  const file = id.split('?')[0];
   let code: string;
   try {
-    code = getScannableModuleSource(id, readFileSync(id, 'utf8'));
+    code = getScannableModuleSource(file, readFileSync(file, 'utf8'));
   } catch {
     return { remotes: [], staticImports: [], dynamicImports: [] };
   }
 
-  const sources = collectImportSources(await withoutTypeOnlyImports(id, code));
+  const sources = collectImportSources(await withoutTypeOnlyImports(file, code));
   const edges: ModuleEdges = { remotes: [], staticImports: [], dynamicImports: [] };
 
   const collectEdge = async ({ source, dynamic }: ImportSource) => {
