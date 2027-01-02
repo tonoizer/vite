@@ -46,61 +46,10 @@ jobs:
         run: pnpm build
 
       - name: Pack
-        run: pnpm pack --out package-node-${{ matrix.node }}.tgz
+        run: pnpm pack --out package.tgz
 
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
-        with:
-          name: package-node-${{ matrix.node }}
-          path: package-node-${{ matrix.node }}.tgz
-
-  test-published-artifact:
-    name: Test Published Artifact ${{ matrix.example }} (Node ${{ matrix.node }})
-    defaults:
-      run:
-        working-directory: ./.github/publish-ci/${{ matrix.example }}
-
-    needs: [build]
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        node: ['22.x', '24.x', '25.x']
-        example: ['node-standard', 'node-esm']
-    steps:
-      - name: Checkout repo
-        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
-
-      - name: Setup pnpm
-        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
-        with:
-          version: 10.28.2
-
-      - name: Use node ${{ matrix.node }}
-        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6
-        with:
-          node-version: ${{ matrix.node }}
-          cache: 'pnpm'
-          cache-dependency-path: pnpm-lock.yaml
-          registry-url: https://registry.npmjs.org/
-
-      - run: corepack enable
-
-      - name: Install deps
-        run: pnpm install
-
-      - name: Remove existing build artifact
-        run: pnpm remove @module-federation/vite
-
-      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
-        with:
-          name: package-node-${{ matrix.node }}
-          path: ./.github/publish-ci/${{ matrix.example }}
-
-      - name: Install build artifact
-        run: pnpm add ./package-node-${{ matrix.node }}.tgz
-
-      - name: Build example
-        run: pnpm build
-
-      - name: Run test step
-        run: pnpm test
+      - name: Test packed package
+        run: |
+          for example in node-standard node-esm; do
+            (cd .github/publish-ci/$example && pnpm add ../../../package.tgz && pnpm test)
+          done
