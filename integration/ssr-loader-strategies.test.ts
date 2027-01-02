@@ -36,7 +36,7 @@ it.skipIf(bundledDev).each(['temp-file', 'vm'] as const)(
         'list.js': `export const list = (names) => names.join();`,
         'entry-server.js': `export { render } from './widget.js';`,
       },
-      federation: { name: 'remote', exposes: { './widget': './widget.js' } },
+      federation: { name: 'remote', exposes: { './widget': './widget.js', './kit': 'kit' } },
       viteConfig: { ssr: { noExternal: ['legacy'] } },
       ssr: 'entry-server.js',
     });
@@ -59,6 +59,7 @@ it.skipIf(bundledDev).each(['temp-file', 'vm'] as const)(
     const widget = await host.loadRemote<{ render: () => Promise<string> }>('remote/widget');
 
     expect(await widget?.render()).toBe('host,remote 1');
+    expect(await host.loadRemote('remote/kit')).toMatchObject({ names: ['host', 'remote 1'] });
   }
 );
 

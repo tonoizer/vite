@@ -235,7 +235,8 @@ export default function ({
         if (isDedicatedSsrEnvironment(this, options)) return;
         for (const expose of Object.values(options.exposes)) {
           const resolved = await resolveExpose(this, expose.import);
-          if (resolved) {
+          // A server build leaves packages external, and an external module cannot be an entry.
+          if (resolved && !resolved.external) {
             this.emitFile({
               type: 'chunk',
               id: resolved.id,

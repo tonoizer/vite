@@ -5,7 +5,10 @@ import { isNodeModulePath } from './pathNormalization';
 import { getRemoteRequest } from '../virtualModules/virtualRemotes';
 
 export interface ResolveContext {
-  resolve(source: string, importer?: string): Promise<{ id: string } | null | undefined>;
+  resolve(
+    source: string,
+    importer?: string
+  ): Promise<{ id: string; external?: unknown } | null | undefined>;
   getModuleInfo: vite.Rollup.PluginContext['getModuleInfo'];
 }
 
